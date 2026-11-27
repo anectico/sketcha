@@ -50,8 +50,15 @@ pub fn serialize(boards: &[Doc], active: usize, dark: bool) -> Option<String> {
 
 // ---- image files ------------------------------------------------------------------------
 
-/// A short content id for an image data URL (FNV-1a).
+/// Content id for an image data URL: SHA-256, truncated to 128 bits (32 hex chars).
 pub fn file_id(url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(url.as_bytes());
+    d[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Older 64-bit FNV-1a ids (16 hex chars), still accepted for existing data.
+fn legacy_file_id(url: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in url.as_bytes() {
         h ^= *b as u64;
@@ -60,12 +67,29 @@ pub fn file_id(url: &str) -> String {
     format!("{h:016x}")
 }
 
+fn id_matches(id: &str, url: &str) -> bool {
+    match id.len() {
+        32 => file_id(url) == id,
+        16 => legacy_file_id(url) == id,
+        _ => false,
+    }
+}
+
 pub async fn load_file(id: &str) -> Option<String> {
     web::kv_get(&format!("{FILE_PREFIX}{id}")).await
 }
 
 pub async fn save_file(id: &str, url: &str) -> bool {
     web::kv_set(&format!("{FILE_PREFIX}{id}"), url).await
+}
+
+/// Stores an imported image only if nothing is stored under its id yet, so an import can
+/// never replace an existing image. Returns false if a different image already uses the id.
+pub async fn save_file_if_new(id: &str, url: &str) -> bool {
+    match load_file(id).await {
+        Some(existing) => existing == url,
+        None => save_file(id, url).await,
+    }
 }
 
 /// Deletes stored images that no board, version or library item uses.
@@ -279,7 +303,7 @@ pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
         .filter(|(id, url)| {
             // Ids are content hashes: an entry whose id does not match its data is rejected, so an
             // imported file can never replace a different stored image.
-            used.contains(id) && url.starts_with("data:image/") && url.len() < 40_000_000 && file_id(url) == *id
+            used.contains(id) && url.starts_with("data:image/") && url.len() < 40_000_000 && id_matches(id, url)
         })
         .collect();
     Ok((docs, files))

@@ -1143,9 +1143,17 @@ impl Whiteboard {
                 Ok((docs, files)) => {
                     for (id, url) in files {
                         if !this.files.contains_key(&id) {
+                            // Never overwrite a stored image; if the id is taken by different
+                            // data, the stored image wins and is shown instead.
                             let (k, u) = (id.clone(), url.clone());
-                            cx.spawn(async move |_, _| {
-                                storage::save_file(&k, &u).await;
+                            cx.spawn(async move |this, cx| {
+                                if !storage::save_file_if_new(&k, &u).await {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.files.remove(&k);
+                                        this.images.remove(&k);
+                                        cx.notify();
+                                    });
+                                }
                             })
                             .detach();
                             this.files.insert(id, url);
