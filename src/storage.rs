@@ -276,7 +276,11 @@ pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
     let used: HashSet<String> = files_used(docs.iter().flat_map(|d| &d.elements));
     let files = files
         .into_iter()
-        .filter(|(id, url)| used.contains(id) && url.starts_with("data:image/") && url.len() < 40_000_000)
+        .filter(|(id, url)| {
+            // Ids are content hashes: an entry whose id does not match its data is rejected, so an
+            // imported file can never replace a different stored image.
+            used.contains(id) && url.starts_with("data:image/") && url.len() < 40_000_000 && file_id(url) == *id
+        })
         .collect();
     Ok((docs, files))
 }
