@@ -1,14 +1,11 @@
-//! Vector export: renders a board (or the selection) to a standalone SVG with the
-//! needed fonts embedded, mirroring the on-screen layout.
-
 use crate::app::{HAND_FONT, MONO_FONT, UI_FONT};
 use crate::storage::Files;
-use crate::fonts::FONTS;
+use crate::render::fonts::FONTS;
 use crate::math::MathLayout;
-use crate::paint::math_font;
-use crate::rough::{self, Seg};
-use crate::scene::*;
-use crate::text::{CODE_BG, CODE_FG, Mark, RichText, highlight_code_line};
+use crate::render::paint::math_font;
+use crate::render::rough::{self, Seg};
+use crate::model::scene::*;
+use crate::model::text::{CODE_BG, CODE_FG, Mark, RichText, highlight_code_line};
 use gpui::{Font, FontStyle, FontWeight, font};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
@@ -16,7 +13,6 @@ use std::rc::Rc;
 
 pub trait TextMetrics {
     fn width(&mut self, text: &str, font: &Font, size: f32) -> f32;
-    /// (ascent, descent) in the same units as `size`.
     fn ascent_descent(&mut self, font: &Font, size: f32) -> (f32, f32);
 }
 
@@ -80,7 +76,6 @@ struct Writer<'a> {
     out: String,
     o: V2,
     m: &'a mut dyn TextMetrics,
-    /// (family, italic) pairs that need embedding.
     used: BTreeSet<(&'static str, bool)>,
 }
 
@@ -100,7 +95,6 @@ impl Writer<'_> {
         )
     }
 
-    /// One text run with its baseline at `y` and optional highlight box from `top` to `top + lh`.
     #[allow(clippy::too_many_arguments)]
     fn run(&mut self, text: &str, f: &Font, size: f32, x: f32, y: f32, color: u32, alpha: f32, bg: Option<(u32, f32, f32)>) -> f32 {
         let w = self.m.width(text, f, size);
@@ -132,7 +126,6 @@ impl Writer<'_> {
         w
     }
 
-    /// Lines of rich (or code) text starting at `origin`, laid out like the screen overlay.
     fn rich_text(&mut self, t: &RichText, origin: V2, family: &'static str, fs: f32, base: u32, alpha: f32, code: bool, force_bold: bool) {
         let lh = fs * TEXT_LINE_HEIGHT;
         for (li, line) in t.lines().iter().enumerate() {

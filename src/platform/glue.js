@@ -1,0 +1,234 @@
+const DB = 'ex-concept', STORE = 'kv';
+let dbp = null;
+function openDb(version) {
+  return new Promise((res, rej) => {
+    const r = version ? indexedDB.open(DB, version) : indexedDB.open(DB);
+    r.onupgradeneeded = () => {
+      if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE);
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+function db() {
+  if (!dbp) {
+    dbp = (async () => {
+      let d = await openDb();
+      if (!d.objectStoreNames.contains(STORE)) {
+        const v = d.version + 1;
+        d.close();
+        d = await openDb(v);
+      }
+      return d;
+    })().catch((e) => { dbp = null; throw e; });
+  }
+  return dbp;
+}
+export async function idb_del(key) {
+  const d = await db();
+  await new Promise((res, rej) => {
+    const t = d.transaction(STORE, 'readwrite');
+    t.objectStore(STORE).delete(key);
+    t.oncomplete = () => res();
+    t.onerror = () => rej(t.error);
+  });
+  return true;
+}
+export async function idb_keys(prefix) {
+  const d = await db();
+  const keys = await new Promise((res, rej) => {
+    const r = d.transaction(STORE).objectStore(STORE).getAllKeys();
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  return JSON.stringify(keys.filter((k) => typeof k === 'string' && k.startsWith(prefix)));
+}
+export async function idb_get(key) {
+  const d = await db();
+  return await new Promise((res, rej) => {
+    const r = d.transaction(STORE).objectStore(STORE).get(key);
+    r.onsuccess = () => res(r.result ?? null);
+    r.onerror = () => rej(r.error);
+  });
+}
+export async function idb_set(key, value) {
+  const d = await db();
+  await new Promise((res, rej) => {
+    const t = d.transaction(STORE, 'readwrite');
+    t.objectStore(STORE).put(value, key);
+    t.oncomplete = () => res();
+    t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error);
+  });
+  return true;
+}
+export function ls_get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+export function ls_remove(key) { try { localStorage.removeItem(key); } catch (e) {} }
+export function request_persist() {
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+}
+function save_blob(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.style.display = 'none';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+export function download_text(name, mime, data) { save_blob(name, new Blob([data], { type: mime })); }
+export function download_bytes(name, mime, data) { save_blob(name, new Blob([data], { type: mime })); }
+export function pick_text_file(accept) {
+  return new Promise((res) => {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = accept; input.style.display = 'none';
+    document.body.appendChild(input);
+    const done = (v) => { input.remove(); res(v); };
+    input.addEventListener('change', async () => {
+      const f = input.files && input.files[0];
+      done(f ? await f.text() : null);
+    });
+    input.addEventListener('cancel', () => done(null));
+    input.click();
+  });
+}
+const MAX_DIM = 2048;
+const IMGS = new Map();
+let imgKey = 1;
+const INBOX = [];
+function blobToDataUrl(blob) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = () => rej(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+async function decodeBlob(blob, keepUrl) {
+  const bmp = await createImageBitmap(blob);
+  const s = Math.min(1, MAX_DIM / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * s)), h = Math.max(1, Math.round(bmp.height * s));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.drawImage(bmp, 0, 0, w, h);
+  if (bmp.close) bmp.close();
+  const rgba = new Uint8Array(g.getImageData(0, 0, w, h).data.buffer);
+  let url = keepUrl;
+  if (!url) {
+    const small = s === 1 && blob.size < 1500000 && /^image\/(png|jpeg|webp|gif)$/.test(blob.type);
+    if (small) url = await blobToDataUrl(blob);
+    else {
+      url = c.toDataURL('image/webp', 0.9);
+      if (!url.startsWith('data:image/webp')) {
+        let opaque = true;
+        for (let i = 3; i < rgba.length; i += 4) if (rgba[i] < 255) { opaque = false; break; }
+        url = opaque ? c.toDataURL('image/jpeg', 0.9) : c.toDataURL('image/png');
+      }
+    }
+  }
+  return { w, h, rgba, url };
+}
+export async function decode_image(src) {
+  if (typeof src === 'string') {
+    const blob = await (await fetch(src)).blob();
+    return await decodeBlob(blob, src);
+  }
+  return await decodeBlob(new Blob([src]), null);
+}
+function queueFiles(files, x, y) {
+  for (const f of files) {
+    if (!f.type.startsWith('image/')) { INBOX.push({ t: 'err', m: `${f.name} is not an image` }); continue; }
+    decodeBlob(f, null).then((d) => {
+      const k = imgKey++;
+      IMGS.set(k, d);
+      INBOX.push({ t: 'img', k, x, y });
+      x += 24; y += 24;
+    }).catch(() => INBOX.push({ t: 'err', m: `Couldn't read ${f.name}` }));
+  }
+}
+export function take_image(k) { const d = IMGS.get(k); IMGS.delete(k); return d ?? null; }
+export function pick_images() {
+  const input = document.createElement('input');
+  input.type = 'file'; input.accept = 'image/*'; input.multiple = true; input.style.display = 'none';
+  document.body.appendChild(input);
+  input.addEventListener('change', () => { queueFiles(input.files || [], NaN, NaN); input.remove(); });
+  input.addEventListener('cancel', () => input.remove());
+  input.click();
+}
+export function inbox_take() {
+  if (!INBOX.length) return null;
+  return JSON.stringify(INBOX.splice(0));
+}
+
+let pen = { pressure: 0.5, at: -1e9, isPen: false };
+const touches = new Map();
+let pinching = false;
+function pinchState() {
+  const [a, b] = [...touches.values()];
+  return { dist: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+export function install() {
+  if (window.__exInstalled) return;
+  window.__exInstalled = true;
+  const opt = { capture: true, passive: true };
+  const onPointer = (e) => {
+    if (e.pointerType === 'touch') {
+      if (e.type === 'pointerdown' || (e.type === 'pointermove' && touches.has(e.pointerId))) {
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      } else if (e.type === 'pointerup' || e.type === 'pointercancel') {
+        touches.delete(e.pointerId);
+      }
+      if (touches.size >= 2) {
+        const s = pinchState();
+        INBOX.push({ t: 'pinch', p: pinching ? 1 : 0, ...s });
+        pinching = true;
+      } else if (pinching) {
+        pinching = false;
+        INBOX.push({ t: 'pinch', p: 2, dist: 0, x: 0, y: 0 });
+      }
+      return;
+    }
+    pen.isPen = e.pointerType === 'pen';
+    if (pen.isPen) { pen.pressure = e.pressure || 0.5; pen.at = performance.now(); }
+  };
+  for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) window.addEventListener(t, onPointer, opt);
+  window.addEventListener('dragover', (e) => { e.preventDefault(); }, { capture: true });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length) queueFiles(files, e.clientX, e.clientY);
+  }, { capture: true });
+}
+export function pen_info() { return pen.isPen ? pen.pressure : -1; }
+export function pen_recent() { return performance.now() - pen.at < 60000; }
+export function now_ms() { return Date.now(); }
+export function prefers_dark() { try { return matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { return false; } }
+export function set_page_dark(on) {
+  document.documentElement.style.background = on ? '#121214' : '#ffffff';
+  document.body.style.background = on ? '#121214' : '#ffffff';
+}
+export function format_time(ms) {
+  const d = new Date(ms), now = new Date();
+  const opts = d.toDateString() === now.toDateString()
+    ? { hour: '2-digit', minute: '2-digit' }
+    : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+  return d.toLocaleString(undefined, opts);
+}
+export function svg_to_png(svg, w, h, scale) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    const img = new Image();
+    img.onload = () => {
+      setTimeout(() => {
+        const c = document.createElement('canvas');
+        c.width = Math.ceil(w * scale); c.height = Math.ceil(h * scale);
+        const g = c.getContext('2d');
+        g.scale(scale, scale);
+        g.drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        c.toBlob((b) => b ? b.arrayBuffer().then((a) => res(new Uint8Array(a))) : rej('encode failed'), 'image/png');
+      }, 60);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej('render failed'); };
+    img.src = url;
+  });
+}

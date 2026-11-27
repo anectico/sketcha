@@ -1,7 +1,3 @@
-//! Light/dark theming. Colours are authored for the light theme; in dark mode UI chrome
-//! maps to a hand-picked dark palette and canvas content keeps its hue but inverts its
-//! lightness (so black ink turns light and pastel fills turn deep).
-
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static DARK: AtomicBool = AtomicBool::new(false);
@@ -14,12 +10,10 @@ pub fn set_dark(on: bool) {
     DARK.store(on, Ordering::Relaxed);
 }
 
-/// Canvas background.
 pub fn bg() -> u32 {
     if is_dark() { 0x121214 } else { 0xffffff }
 }
 
-/// UI chrome colour (islands, text, buttons).
 pub fn ui(c: u32) -> u32 {
     if !is_dark() {
         return c;
@@ -46,7 +40,6 @@ pub fn ui(c: u32) -> u32 {
     }
 }
 
-/// Canvas content colour: same hue, inverted lightness.
 pub fn canvas(c: u32) -> u32 {
     if !is_dark() {
         return c;

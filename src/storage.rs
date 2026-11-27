@@ -1,9 +1,5 @@
-//! Persistence: boards autosave to IndexedDB (an app data folder natively); images,
-//! version history and the shape library live under their own keys. Single boards can be
-//! saved to / opened from `.board.json` files.
-
-use crate::scene::*;
-use crate::web;
+use crate::model::scene::*;
+use crate::platform as web;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -13,7 +9,6 @@ pub const FILE_PREFIX: &str = "ex-concept/file/";
 const HISTORY_PREFIX: &str = "ex-concept/history/";
 const LIBRARY_KEY: &str = "ex-concept/library/v1";
 
-/// Image files by id (data URLs).
 pub type Files = BTreeMap<String, String>;
 
 #[derive(Serialize, Deserialize)]
@@ -31,7 +26,6 @@ struct SavedRef<'a> {
     dark: Option<bool>,
 }
 
-/// Loads saved boards (migrating from the old localStorage copy if needed).
 pub async fn load() -> Option<Saved> {
     let raw = match web::kv_get(KEY).await {
         Some(s) => s,
@@ -48,16 +42,12 @@ pub fn serialize(boards: &[Doc], active: usize, dark: bool) -> Option<String> {
     serde_json::to_string(&SavedRef { boards, active, dark: Some(dark) }).ok()
 }
 
-// ---- image files ------------------------------------------------------------------------
-
-/// Content id for an image data URL: SHA-256, truncated to 128 bits (32 hex chars).
 pub fn file_id(url: &str) -> String {
     use sha2::{Digest, Sha256};
     let d = Sha256::digest(url.as_bytes());
     d[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Older 64-bit FNV-1a ids (16 hex chars), still accepted for existing data.
 fn legacy_file_id(url: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in url.as_bytes() {
@@ -83,8 +73,6 @@ pub async fn save_file(id: &str, url: &str) -> bool {
     web::kv_set(&format!("{FILE_PREFIX}{id}"), url).await
 }
 
-/// Stores an imported image only if nothing is stored under its id yet, so an import can
-/// never replace an existing image. Returns false if a different image already uses the id.
 pub async fn save_file_if_new(id: &str, url: &str) -> bool {
     match load_file(id).await {
         Some(existing) => existing == url,
@@ -92,7 +80,6 @@ pub async fn save_file_if_new(id: &str, url: &str) -> bool {
     }
 }
 
-/// Deletes stored images that no board, version or library item uses.
 pub async fn collect_garbage(used: HashSet<String>) {
     for key in web::kv_keys(FILE_PREFIX).await {
         if !used.contains(&key[FILE_PREFIX.len()..]) {
@@ -105,11 +92,8 @@ pub fn files_used<'a>(els: impl IntoIterator<Item = &'a Element>) -> HashSet<Str
     els.into_iter().filter_map(|e| e.file.clone()).collect()
 }
 
-// ---- version history ------------------------------------------------------------------
-
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Version {
-    /// Milliseconds since the epoch.
     pub at: f64,
     #[serde(default)]
     pub name: Option<String>,
@@ -156,8 +140,6 @@ pub async fn all_history_files() -> HashSet<String> {
     used
 }
 
-/// Keeps recent versions dense and older ones sparse: everything from the last hour,
-/// then one per hour for a day, then one per day; named versions are always kept.
 pub fn thin_history(v: &mut Vec<Version>, now: f64) {
     v.sort_by(|a, b| a.at.total_cmp(&b.at));
     let mut keep = vec![false; v.len()];
@@ -192,8 +174,6 @@ pub fn thin_history(v: &mut Vec<Version>, now: f64) {
         };
     }
 }
-
-// ---- shape library -----------------------------------------------------------------------
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LibItem {
@@ -277,8 +257,6 @@ pub fn boards_to_file(boards: &[Doc], files: &Files) -> String {
     serde_json::to_string_pretty(&BackupRef { boards, active: 0, files }).unwrap_or_default()
 }
 
-/// Accepts a single-board file, a full backup, or a bare board. Imported boards get
-/// fresh ids so they never share history with existing ones.
 pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
     let file: AnyFile = serde_json::from_str(text).map_err(|e| {
         let msg = e.to_string();
@@ -296,21 +274,16 @@ pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
         fix_ids(d);
         d.uid = new_uid();
     }
-    // Only keep well-formed image data that is actually referenced.
     let used: HashSet<String> = files_used(docs.iter().flat_map(|d| &d.elements));
     let files = files
         .into_iter()
         .filter(|(id, url)| {
-            // Ids are content hashes: an entry whose id does not match its data is rejected, so an
-            // imported file can never replace a different stored image.
             used.contains(id) && url.starts_with("data:image/") && url.len() < 40_000_000 && id_matches(id, url)
         })
         .collect();
     Ok((docs, files))
 }
 
-/// Repairs untrusted or old data so the app can rely on its invariants: drops malformed
-/// elements, fixes table shapes, clamps numbers and makes sure new ids are fresh.
 pub fn fix_ids(d: &mut Doc) {
     d.elements.retain_mut(|e| {
         if !e.is_finite() {

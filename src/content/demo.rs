@@ -1,8 +1,6 @@
-//! Starter content: a welcome board showing the features, and a performance board.
-
-use crate::rough::Rng;
-use crate::scene::*;
-use crate::text::{Mark, RichText};
+use crate::render::rough::Rng;
+use crate::model::scene::*;
+use crate::model::text::{Mark, RichText};
 
 fn rich(spans: &[(&str, Mark)]) -> RichText {
     let mut t = RichText::default();
@@ -45,7 +43,6 @@ pub fn welcome_board() -> Doc {
     let hl = Mark { highlight: Some(0xffec99), ..plain };
     let bold = Mark { bold: true, ..plain };
 
-    // Title with inline colour + highlight (rich text).
     let id = b.add(Shape::Text, vec![v2(270., 112.)], Style { font_size: 34.0, ..s }, 2);
     b.el(id).text = rich(&[
         ("ex-concept", accent),
@@ -53,7 +50,6 @@ pub fn welcome_board() -> Doc {
         ("with tables, maths and code", hl),
     ]);
 
-    // Table (most-wanted feature) with a header row.
     let rows = [
         ["Most wanted", "👍", "Here"],
         ["Tables", "260", "yes"],
@@ -74,13 +70,11 @@ pub fn welcome_board() -> Doc {
     }
     b.el(id).table = Some(table);
 
-    // Code block with syntax highlighting.
     let id = b.add(Shape::Code, vec![v2(740., 190.)], Style { font_size: 15.0, ..s }, 1);
     b.el(id).text = RichText::from(
         "// rich text = a mark per character\nstruct Mark {\n    color: Option<u32>,\n    highlight: Option<u32>,\n    bold: bool,\n}",
     );
 
-    // Typeset maths (LaTeX).
     for (pos, src) in [
         (v2(1100., 195.), "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}"),
         (v2(1100., 310.), "\\sum_{n=1}^{\\infty} \\frac{1}{n^2} = \\frac{\\pi^2}{6}"),
@@ -90,7 +84,6 @@ pub fn welcome_board() -> Doc {
         b.el(id).text = RichText::from(src);
     }
 
-    // A small flow whose arrows stay attached when you move the shapes.
     let blue = Style { stroke: 0x1971c2, fill: Some(0xa5d8ff), rounded: true, ..s };
     let green = Style { stroke: 0x2f9e44, fill: Some(0xb2f2bb), fill_style: FillStyle::CrossHatch, ..s };
     let orange = Style { stroke: 0xf08c00, fill: Some(0xffec99), fill_style: FillStyle::Solid, ..s };
@@ -109,7 +102,6 @@ pub fn welcome_board() -> Doc {
         b.el(id).text = RichText::from(label);
     }
 
-    // Notes layer: tips and a highlighter stroke.
     let id = b.add(Shape::Text, vec![v2(740., 400.)], Style { font_size: 18.0, stroke: 0x495057, ..s }, 2);
     b.el(id).text = rich(&[
         ("Try it: ", bold),
@@ -126,7 +118,6 @@ pub fn welcome_board() -> Doc {
     b.doc
 }
 
-/// A board with many elements to show rendering speed.
 pub fn perf_board(n: usize) -> Doc {
     let mut b = Builder { doc: Doc::new(format!("Perf test · {n}")), seed: 7 };
     b.doc.paper = Paper::Grid;

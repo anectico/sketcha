@@ -1,0 +1,159 @@
+use std::future::Future;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+
+#[wasm_bindgen(module = "/src/platform/glue.js")]
+extern "C" {
+    fn idb_get(key: &str) -> js_sys::Promise;
+    fn idb_del(key: &str) -> js_sys::Promise;
+    fn idb_keys(prefix: &str) -> js_sys::Promise;
+    fn decode_image(src: &JsValue) -> js_sys::Promise;
+    fn take_image(k: u32) -> JsValue;
+    fn pick_images();
+    fn inbox_take() -> Option<String>;
+    fn install();
+    fn pen_info() -> f64;
+    fn pen_recent() -> bool;
+    #[wasm_bindgen(js_name = now_ms)]
+    fn js_now_ms() -> f64;
+    fn prefers_dark() -> bool;
+    fn set_page_dark(on: bool);
+    #[wasm_bindgen(js_name = format_time)]
+    fn js_format_time(ms: f64) -> String;
+    fn idb_set(key: &str, value: &str) -> js_sys::Promise;
+    fn ls_get(key: &str) -> Option<String>;
+    fn ls_remove(key: &str);
+    fn request_persist();
+    fn download_text(name: &str, mime: &str, data: &str);
+    fn download_bytes(name: &str, mime: &str, data: &[u8]);
+    fn pick_text_file(accept: &str) -> js_sys::Promise;
+    fn svg_to_png(svg: &str, w: f64, h: f64, scale: f64) -> js_sys::Promise;
+}
+
+pub async fn kv_get(key: &str) -> Option<String> {
+    JsFuture::from(idb_get(key)).await.ok()?.as_string()
+}
+
+pub async fn kv_set(key: &str, value: &str) -> bool {
+    JsFuture::from(idb_set(key, value)).await.is_ok()
+}
+
+pub async fn kv_del(key: &str) -> bool {
+    JsFuture::from(idb_del(key)).await.is_ok()
+}
+
+pub async fn kv_keys(prefix: &str) -> Vec<String> {
+    let Ok(v) = JsFuture::from(idb_keys(prefix)).await else { return Vec::new() };
+    v.as_string().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+pub fn legacy_get(key: &str) -> Option<String> {
+    ls_get(key)
+}
+
+fn decoded(v: JsValue) -> Option<super::Decoded> {
+    if v.is_null() || v.is_undefined() {
+        return None;
+    }
+    let get = |k: &str| js_sys::Reflect::get(&v, &JsValue::from_str(k)).ok();
+    let w = get("w")?.as_f64()? as u32;
+    let h = get("h")?.as_f64()? as u32;
+    let rgba = js_sys::Uint8Array::new(&get("rgba")?).to_vec();
+    let url = get("url")?.as_string()?;
+    (rgba.len() == (w * h * 4) as usize).then_some(super::Decoded { w, h, rgba, url })
+}
+
+pub fn decode_bytes(bytes: &[u8]) -> impl Future<Output = Option<super::Decoded>> + use<> {
+    let arr = js_sys::Uint8Array::from(bytes);
+    let p = JsFuture::from(decode_image(&arr.into()));
+    async move { decoded(p.await.ok()?) }
+}
+
+pub fn decode_url(url: &str) -> impl Future<Output = Option<super::Decoded>> + use<> {
+    let p = JsFuture::from(decode_image(&JsValue::from_str(url)));
+    async move { decoded(p.await.ok()?) }
+}
+
+pub fn take_decoded(key: u32) -> Option<super::Decoded> {
+    decoded(take_image(key))
+}
+
+pub fn pick_image_files() {
+    pick_images()
+}
+
+pub fn install_input() {
+    install()
+}
+
+pub fn inbox() -> Vec<super::Inbox> {
+    let Some(s) = inbox_take() else { return Vec::new() };
+    let Ok(v) = serde_json::from_str::<Vec<serde_json::Value>>(&s) else { return Vec::new() };
+    let f = |m: &serde_json::Value, k: &str| m.get(k).and_then(|x| x.as_f64()).map_or(f32::NAN, |x| x as f32);
+    v.iter()
+        .filter_map(|m| match m.get("t")?.as_str()? {
+            "pinch" => Some(super::Inbox::Pinch {
+                phase: m.get("p")?.as_u64()? as u8,
+                dist: f(m, "dist"),
+                x: f(m, "x"),
+                y: f(m, "y"),
+            }),
+            "img" => Some(super::Inbox::Image { key: m.get("k")?.as_u64()? as u32, x: f(m, "x"), y: f(m, "y") }),
+            "err" => Some(super::Inbox::Error(m.get("m")?.as_str()?.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
+pub fn pen_pressure() -> Option<f32> {
+    let p = pen_info();
+    (p >= 0.0).then_some(p as f32)
+}
+
+pub fn pen_active() -> bool {
+    pen_recent()
+}
+
+pub fn now_ms() -> f64 {
+    js_now_ms()
+}
+
+pub fn system_dark() -> bool {
+    prefers_dark()
+}
+
+pub fn page_dark(on: bool) {
+    set_page_dark(on)
+}
+
+pub fn format_time(ms: f64) -> String {
+    js_format_time(ms)
+}
+
+pub fn legacy_remove(key: &str) {
+    ls_remove(key)
+}
+
+pub fn persist() {
+    request_persist()
+}
+
+pub fn download(name: &str, mime: &str, data: &str) {
+    download_text(name, mime, data)
+}
+
+pub fn download_bin(name: &str, mime: &str, data: &[u8]) {
+    download_bytes(name, mime, data)
+}
+
+pub fn pick_file(accept: &str) -> impl Future<Output = Option<String>> + use<> {
+    let p = JsFuture::from(pick_text_file(accept));
+    async move { p.await.ok()?.as_string() }
+}
+
+pub fn png_from_svg(svg: &str, w: f32, h: f32, scale: f32) -> impl Future<Output = Option<Vec<u8>>> + use<> {
+    let p = JsFuture::from(svg_to_png(svg, w as f64, h as f64, scale as f64));
+    async move { Some(js_sys::Uint8Array::new(&p.await.ok()?).to_vec()) }
+}
+
+pub const CAN_OPEN: bool = true;

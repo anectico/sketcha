@@ -1,9 +1,6 @@
-//! Rich text (per-character marks), code highlighting and table text parsing.
-
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
-/// Inline formatting for a run of characters.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Mark {
     pub color: Option<u32>,
@@ -11,7 +8,6 @@ pub struct Mark {
     pub bold: bool,
 }
 
-/// Text with a mark per character. Serialized compactly as text + runs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(from = "RichTextRepr", into = "RichTextRepr")]
 pub struct RichText {
@@ -80,7 +76,6 @@ impl RichText {
         self.chars[r].iter().collect()
     }
 
-    /// Runs of identical marks as char ranges.
     pub fn runs(&self) -> Vec<(Range<usize>, Mark)> {
         let mut out: Vec<(Range<usize>, Mark)> = Vec::new();
         for (i, m) in self.marks.iter().enumerate() {
@@ -92,7 +87,6 @@ impl RichText {
         out
     }
 
-    /// Char ranges of each line (without the newline).
     pub fn lines(&self) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         let mut start = 0;
@@ -106,7 +100,6 @@ impl RichText {
         out
     }
 
-    /// (line index, column) of a char index.
     pub fn line_col(&self, idx: usize) -> (usize, usize) {
         for (i, l) in self.lines().iter().enumerate() {
             if idx <= l.end {
@@ -177,8 +170,6 @@ impl RichText {
     }
 }
 
-// ---- code highlighting ---------------------------------------------------------------
-
 pub const CODE_BG: u32 = 0x1e1e2e;
 pub const CODE_FG: u32 = 0xcdd6f4;
 const C_KEYWORD: u32 = 0xcba6f7;
@@ -198,7 +189,6 @@ const KEYWORDS: &[&str] = &[
     "int", "string", "bool", "SELECT", "FROM", "WHERE", "JOIN", "INSERT", "UPDATE", "CREATE",
 ];
 
-/// Token colors for one line of code, as byte ranges.
 pub fn highlight_code_line(line: &str) -> Vec<(Range<usize>, u32)> {
     let b = line.as_bytes();
     let mut out = Vec::new();
@@ -253,9 +243,6 @@ pub fn highlight_code_line(line: &str) -> Vec<(Range<usize>, u32)> {
     out
 }
 
-// ---- tables from text -----------------------------------------------------------------
-
-/// Parses Markdown pipe tables or tab-separated text. Returns (rows, has_header).
 pub fn parse_table(s: &str) -> Option<(Vec<Vec<String>>, bool)> {
     let lines: Vec<&str> = s.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
     if lines.is_empty() {

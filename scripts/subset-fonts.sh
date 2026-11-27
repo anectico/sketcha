@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Subsets the bundled fonts to the characters the app uses (needs fonttools: pip install fonttools).
-# Originals live in assets/fonts/original; subsets are written to assets/fonts.
 set -euo pipefail
 cd "$(dirname "$0")/../assets/fonts"
 PYFTSUBSET=${PYFTSUBSET:-pyftsubset}
@@ -14,7 +12,6 @@ sub JetBrainsMono.ttf "$TEXT,U+2318,U+2325,U+21E7,U+25B6,U+25BE,U+2500-257F"
 sub STIXTwoText.ttf "$MATH"
 sub STIXTwoText-Italic.ttf "$MATH"
 sub NotoSansMath.ttf "$MATH"
-# Drop unused variation axes/ranges.
 FONTTOOLS=${FONTTOOLS:-fonttools}
 "$FONTTOOLS" varLib.instancer IBMPlexSans.ttf wdth=100 wght=400:700 -o IBMPlexSans.ttf -q
 "$FONTTOOLS" varLib.instancer JetBrainsMono.ttf wght=400:700 -o JetBrainsMono.ttf -q

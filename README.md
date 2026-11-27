@@ -5,8 +5,16 @@ rendered on the GPU (WebGPU, WebGL2 fallback).
 
 ## Run
 
-    ./serve.sh          # release build + http://localhost:8080
-    ./serve.sh --dev    # faster debug build
+Needs Rust (stable, with the `wasm32-unknown-unknown` target; `rust-toolchain.toml` sets it up)
+and `wasm-bindgen-cli` matching the version in `Cargo.lock` (optionally `wasm-opt`):
+
+    cargo install wasm-bindgen-cli wasm-opt --root .tools
+
+Then:
+
+    scripts/serve.sh          # release build + http://localhost:8080
+    scripts/serve.sh --dev    # faster debug build
+    scripts/build.sh          # build only, into web/pkg
 
 ## Everyday tools
 - **Images**: paste (⌘V), drag & drop, or the Image tool (I). Stored once in IndexedDB,
@@ -42,7 +50,7 @@ rendered on the GPU (WebGPU, WebGL2 fallback).
 
 ## Size
 The app is 3.2 MB gzipped (7.5 MB raw, down from 17.6 MB): `opt-level = "z"`, fat LTO,
-`wasm-opt -Oz`, and fonts subsetted to the characters we use (`tools/subset-fonts.sh`,
+`wasm-opt -Oz`, and fonts subsetted to the characters we use (`scripts/subset-fonts.sh`,
 originals in `assets/fonts/original/`). Serve it from a host that compresses (most do).
 
 ## Features
@@ -77,21 +85,35 @@ M highlighter · T text · C code · F formula · B table · I image · S frame 
 Enter edits the selected text/table · double-click canvas adds text · Space+drag pans ·
 Ctrl/⌘+scroll zooms · while editing: ⌘B bold, ⌘⇧H highlight, Shift+arrows select
 
-## Layout
-- `src/scene.rs`   — elements, tables, layers, boards, geometry, hit-testing
-- `src/text.rs`    — rich text, code highlighter, Markdown/TSV table parsing
-- `src/math.rs`    — LaTeX parser + TeX-style math layout
-- `src/rough.rs`   — hand-drawn path generator (rough.js-like)
-- `src/app.rs`     — state, commands, input, text editing, platform input handler
-- `src/ui.rs`      — render pass, text overlays, panels
-- `src/paint.rs`   — canvas painting, paper backgrounds, icons
-- `src/storage.rs` — autosave, board files, images, version history, library, input validation
-- `src/web.rs`     — browser glue: IndexedDB, downloads, file pickers, image decoding, touch/pen, SVG→PNG
-- `src/theme.rs`   — light/dark colour mapping
-- `src/templates.rs` — board templates and built-in library shapes
-- `src/svg.rs`     — SVG export
-- `src/fonts.rs`   — bundled font registry
-- `src/demo.rs`    — welcome board and perf board
+## Project structure
+```
+src/
+  main.rs          entry point: fonts, window
+  app/             whiteboard state and behaviour
+    mod.rs         state, setup, core accessors
+    pointer.rs     mouse input        keyboard.rs   shortcuts
+    touch.rs       touch, pinch, pen  editing.rs    in-place text editing, IME
+    undo.rs        undo/redo          commands.rs   style, delete, duplicate, zoom
+    arrange.rs     groups, align, snapping
+    arrows.rs      arrow binding      hit.rs        hit-testing
+    boards.rs  layers.rs  tables.rs  images.rs  files.rs
+    library.rs     templates, library  present.rs   presentation
+    versions.rs    version history
+  ui/              rendering
+    mod.rs         canvas frame, text layer, render entry
+    tools.rs       toolbar, hints, properties panel
+    panels.rs      layers, library, history panels
+    chrome.rs      top bar, menus, tabs, overlays, status
+  model/           scene.rs (elements, boards, geometry), text.rs (rich text, code, tables)
+  render/          paint.rs, rough.rs (hand-drawn paths), svg.rs, theme.rs, fonts.rs
+  math/            LaTeX: parse.rs, layout.rs
+  content/         templates.rs, demo.rs
+  storage.rs       autosave, board files, images, history, library, input validation
+  platform/        wasm.rs + glue.js (browser), native.rs (desktop fallback)
+web/               static page (build output in web/pkg)
+assets/fonts/      subsetted fonts (originals in assets/fonts/original)
+scripts/           build.sh, serve.sh, subset-fonts.sh
+```
 
 GPUI comes from the `gpui-pre` 0.3.14 crates (snapshot of zed@f126950, incl. `gpui_web`).
 Fonts (OFL): IBM Plex Sans (UI), Kalam (hand-drawn), JetBrains Mono (code), STIX Two Text + Noto Sans Math (maths).

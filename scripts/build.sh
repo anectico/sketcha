@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Builds the wasm bundle into web/pkg. Usage: ./build.sh [--dev]
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 PROFILE=release; FLAG=--release
 [[ "${1:-}" == "--dev" ]] && PROFILE=debug && FLAG=
 cargo build --target wasm32-unknown-unknown $FLAG

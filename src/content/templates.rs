@@ -1,7 +1,5 @@
-//! Starter templates for new boards and the built-in shape library.
-
-use crate::scene::*;
-use crate::text::RichText;
+use crate::model::scene::*;
+use crate::model::text::RichText;
 
 pub struct Template {
     pub name: &'static str,
@@ -52,7 +50,6 @@ impl B {
         id
     }
 
-    /// A text label centred (approximately) inside the shape `on`.
     pub fn label(&mut self, on: u64, s: &str, fs: f32) -> u64 {
         let b = self.el(on).bounds();
         let c = b.center();
@@ -91,7 +88,6 @@ impl B {
         id
     }
 
-    /// Re-attaches bound arrows to their shapes' outlines.
     pub fn finish(mut self) -> Doc {
         let snapshot = self.doc.elements.clone();
         for e in &mut self.doc.elements {
@@ -247,7 +243,6 @@ fn mind_map() -> Doc {
     b.finish()
 }
 
-/// Built-in library items (elements positioned near the origin).
 pub fn builtin_library() -> Vec<(&'static str, Vec<Element>)> {
     let mut out = Vec::new();
     let s = Style { roughness: 0.8, ..Style::default() };

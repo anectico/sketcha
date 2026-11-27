@@ -1,6 +1,4 @@
-//! Scene model: elements, geometry, hit-testing and documents. Coordinates are world space.
-
-use crate::text::RichText;
+use crate::model::text::RichText;
 use serde::{Deserialize, Serialize};
 use std::ops::{Add, Mul, Sub};
 
@@ -93,7 +91,6 @@ impl Rect {
     pub fn inflate(&self, d: f32) -> Rect {
         Rect { min: self.min - v2(d, d), max: self.max + v2(d, d) }
     }
-    /// Corners clockwise from top-left.
     pub fn corners(&self) -> [V2; 4] {
         [self.min, v2(self.max.x, self.min.y), self.max, v2(self.min.x, self.max.y)]
     }
@@ -205,11 +202,9 @@ impl Shape {
     pub fn is_linear(self) -> bool {
         matches!(self, Shape::Arrow | Shape::Line)
     }
-    /// Shapes an arrow can attach to.
     pub fn bindable(self) -> bool {
         !matches!(self, Shape::Arrow | Shape::Line | Shape::Pencil | Shape::Frame)
     }
-    /// Shapes whose bounds are a fixed block (text-like or rectangular content).
     pub fn is_block(self) -> bool {
         matches!(self, Shape::Text | Shape::Code | Shape::Math | Shape::Table | Shape::Image)
     }
@@ -258,7 +253,6 @@ pub const MATH_PAD: f32 = 10.0;
 pub const MATH_SRC_FS: f32 = 14.0;
 pub const CELL_PAD_X: f32 = 10.0;
 pub const CELL_PAD_Y: f32 = 6.0;
-/// Frame title size and gap above the frame (world units).
 pub const FRAME_LABEL_FS: f32 = 15.0;
 pub const FRAME_LABEL_GAP: f32 = 6.0;
 
@@ -349,8 +343,6 @@ impl Table {
 pub struct Element {
     pub id: u64,
     pub shape: Shape,
-    /// Box shapes: two opposite corners. Lines/arrows: endpoints. Pencil: samples.
-    /// Text, code, table: top-left origin.
     pub points: Vec<V2>,
     pub style: Style,
     pub seed: u32,
@@ -364,16 +356,12 @@ pub struct Element {
     pub start_bind: Option<u64>,
     #[serde(default)]
     pub end_bind: Option<u64>,
-    /// Image elements: id of the image file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-    /// Elements sharing a group id select and move together.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<u64>,
-    /// Pen pressure per point (pencil strokes drawn with a stylus).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pressures: Vec<f32>,
-    /// Measured text block size in world units (filled in by the view).
     #[serde(skip)]
     pub measured: V2,
     #[serde(skip)]
@@ -443,7 +431,6 @@ impl Element {
         if self.style.rounded { (s.x.min(s.y) * 0.2).min(32.0) } else { 0.0 }
     }
 
-    /// Closed outline polygon (fills, hit-testing, arrow binding).
     pub fn polygon(&self) -> Option<Vec<V2>> {
         let b = self.bounds();
         match self.shape {
@@ -496,7 +483,6 @@ impl Element {
             return self.bounds().inflate(tol).contains(p);
         }
         if self.shape == Shape::Frame {
-            // Frames are picked by their title or edge, so their contents stay clickable.
             let b = self.bounds();
             return self.frame_label_rect().inflate(tol).contains(p)
                 || polyline_distance(&b.corners(), true, p) <= tol * 1.5;
@@ -519,7 +505,6 @@ impl Element {
         }
     }
 
-    /// Maps the element from `from` to the rect spanned by `to_a`/`to_b` (resizing).
     pub fn remap(&mut self, original: &[V2], from: Rect, to_a: V2, to_b: V2) {
         let fs = from.size();
         let sx = if fs.x.abs() < 1e-3 { 1.0 } else { (to_b.x - to_a.x) / fs.x };
@@ -530,7 +515,6 @@ impl Element {
             .collect();
     }
 
-    /// The frame's title area, just above its top-left corner.
     pub fn frame_label_rect(&self) -> Rect {
         let b = self.bounds();
         let w = (self.text.len().max(5) as f32 * FRAME_LABEL_FS * 0.6 + 8.0).min(b.size().x.max(60.0));
@@ -543,7 +527,6 @@ impl Element {
         self.points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
     }
 
-    /// Where the LaTeX source editor sits (below the formula) while editing.
     pub fn math_editor_rect(&self) -> Rect {
         let b = self.bounds();
         let lines = self.text.lines();
@@ -554,7 +537,6 @@ impl Element {
         Rect { min, max: min + v2(w, h) }
     }
 
-    /// Point on this shape's outline in the direction of `toward`, pushed out by `gap`.
     pub fn boundary_toward(&self, toward: V2, gap: f32) -> V2 {
         let b = self.bounds();
         let c = b.center();
@@ -575,7 +557,6 @@ impl Element {
     }
 }
 
-/// Parameter t along a→b where it crosses c→d.
 fn segment_intersection(a: V2, b: V2, c: V2, d: V2) -> Option<f32> {
     let r = b - a;
     let s = d - c;
@@ -622,8 +603,6 @@ pub fn point_in_polygon(p: V2, poly: &[V2]) -> bool {
     inside
 }
 
-// ---- documents --------------------------------------------------------------------
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Layer {
     pub id: u32,
@@ -664,7 +643,7 @@ pub fn new_uid() -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let t = crate::web::now_ms() as u64;
+    let t = crate::platform::now_ms() as u64;
     let mut x = t ^ ((n as u64) << 40) ^ 0x9e37_79b9_7f4a_7c15;
     x ^= x >> 33;
     x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
@@ -672,10 +651,8 @@ pub fn new_uid() -> String {
     format!("{t:x}-{x:016x}")
 }
 
-/// One board (tab). Persisted to local storage.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Doc {
-    /// Stable id (keys the board's version history).
     #[serde(default = "new_uid")]
     pub uid: String,
     pub name: String,
@@ -717,12 +694,10 @@ impl Doc {
         self.layers.iter().position(|l| l.id == id).unwrap_or(0)
     }
 
-    /// Elements in paint order (layer order, then insertion order), visible only.
     pub fn paint_order(&self) -> Vec<usize> {
         let mut idx: Vec<usize> = (0..self.elements.len())
             .filter(|i| self.layer(self.elements[*i].layer).is_none_or(|l| l.visible))
             .collect();
-        // Frames sit beneath everything else on their layer.
         idx.sort_by_key(|i| {
             let e = &self.elements[*i];
             (self.layer_index(e.layer), e.shape != Shape::Frame)
@@ -734,7 +709,6 @@ impl Doc {
         self.layer(el.layer).is_none_or(|l| l.visible && !l.locked)
     }
 
-    /// Frames in presentation order: top-to-bottom rows, then left-to-right.
     pub fn frames(&self) -> Vec<u64> {
         let mut f: Vec<(Rect, u64)> = self
             .elements

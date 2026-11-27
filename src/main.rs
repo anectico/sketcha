@@ -1,25 +1,19 @@
 #![cfg_attr(target_family = "wasm", no_main)]
 
 mod app;
-mod demo;
-mod fonts;
+mod content;
 mod math;
-mod paint;
-mod rough;
-mod scene;
+mod model;
+mod platform;
+mod render;
 mod storage;
-mod svg;
-mod templates;
-mod text;
-mod theme;
 mod ui;
-mod web;
 
 use gpui::{App, WindowOptions, prelude::*};
 use std::borrow::Cow;
 
 fn load_fonts(cx: &App) {
-    let fonts = fonts::FONTS.iter().map(|f| Cow::Borrowed(f.data)).collect();
+    let fonts = render::fonts::FONTS.iter().map(|f| Cow::Borrowed(f.data)).collect();
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         log_error(&format!("failed to load fonts: {err:#}"));
     }

@@ -1,7 +1,4 @@
-//! A tiny "rough.js"-style generator: turns elements into jittered, hand-drawn
-//! looking path segments. Output is world space and deterministic per element seed.
-
-use crate::scene::{Element, FillStyle, Shape, V2, v2};
+use crate::model::scene::{Element, FillStyle, Shape, V2, v2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 #[derive(Clone, Copy, Debug)]
@@ -16,18 +13,14 @@ pub struct Drawable {
     pub stroke: Vec<Seg>,
     pub stroke_width: f32,
     pub stroke_color: u32,
-    /// Closed polygons filled solid, with their color.
     pub solids: Vec<(Vec<V2>, u32)>,
     pub hachure: Vec<Seg>,
     pub hachure_color: u32,
     pub hachure_width: f32,
-    /// Variable-width strokes (pen pressure) as filled outlines, nonzero fill rule.
     pub ribbons: Vec<(Vec<V2>, u32)>,
 }
 
-/// Outline of a stroke whose half-width follows pen pressure.
 pub fn pressure_outline(pts: &[V2], pressures: &[f32], width: f32) -> Vec<V2> {
-    // Light smoothing of positions and pressures.
     let n = pts.len();
     let radius = |i: usize| {
         let p = pressures.get(i).copied().unwrap_or(0.5).clamp(0.0, 1.0);
@@ -61,7 +54,6 @@ pub fn pressure_outline(pts: &[V2], pressures: &[f32], width: f32) -> Vec<V2> {
         right.push(sm[i] - nm * rs[i]);
     }
     let mut out = left;
-    // Round end cap.
     let end_dir = (sm[n - 1] - sm[n - 2]).norm();
     let ne = normal(n - 1);
     for k in 1..8 {
@@ -149,7 +141,6 @@ fn rough_rounded_rect(out: &mut Vec<Seg>, min: V2, max: V2, r: f32, roughness: f
     }
 }
 
-/// Smooth curve through points using midpoint quadratics.
 fn smooth(out: &mut Vec<Seg>, pts: &[V2]) {
     if pts.len() < 3 {
         if let Some(first) = pts.first() {
@@ -188,7 +179,6 @@ fn rough_ellipse(out: &mut Vec<Seg>, c: V2, r: V2, roughness: f32, rng: &mut Rng
     }
 }
 
-/// Parallel scan lines clipped to a polygon.
 fn hachure_lines(poly: &[V2], gap: f32, angle: f32) -> Vec<(V2, V2)> {
     let (s, c) = angle.sin_cos();
     let rot: Vec<V2> = poly.iter().map(|p| v2(p.x * c + p.y * s, -p.x * s + p.y * c)).collect();
@@ -219,7 +209,6 @@ pub fn arrowhead(tip: V2, from: V2, len: f32, width: f32, scale: f32) -> [V2; 2]
     [tip + dir.rotate(0.42) * size, tip + dir.rotate(-0.42) * size]
 }
 
-/// Hachure lines use a darker tone of the pastel fill so they read on white.
 fn fill_stroke(fill: u32) -> u32 {
     match fill {
         0xffc9c9 => 0xff8787,

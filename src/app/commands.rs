@@ -1,0 +1,185 @@
+use super::*;
+
+impl Whiteboard {
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.finish_editing();
+        if tool == Tool::Image {
+            web::pick_image_files();
+            self.tool = Tool::Select;
+            return;
+        }
+        self.tool = tool;
+        if tool != Tool::Select {
+            self.selected.clear();
+        }
+        if tool == Tool::Highlighter {
+            self.style.stroke = 0xffd43b;
+        } else if self.style.stroke == 0xffd43b {
+            self.style.stroke = 0x1e1e1e;
+        }
+    }
+
+    pub fn displayed_style(&self) -> Style {
+        match self.selected.as_slice() {
+            [id] => self.get(*id).map(|e| e.style).unwrap_or(self.style),
+            _ => self.style,
+        }
+    }
+
+    pub fn apply_style(&mut self, f: impl Fn(&mut Style)) {
+        f(&mut self.style);
+        let sel = self.selected.clone();
+        if !sel.is_empty() {
+            self.begin();
+            for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+                f(&mut el.style);
+            }
+            self.commit();
+        }
+    }
+
+    pub fn apply_mark(&mut self, f: impl Fn(&mut Mark)) {
+        if let Some(ed) = &self.editing {
+            let sel = ed.sel();
+            if sel.is_empty() {
+                let caret = ed.caret;
+                let mut m = self.edit_text().map(|t| t.mark_at(caret)).unwrap_or_default();
+                if let Some(t) = self.editing.as_ref().unwrap().typing {
+                    m = t;
+                }
+                f(&mut m);
+                self.editing.as_mut().unwrap().typing = Some(m);
+            } else if let Some(t) = self.edit_text_mut() {
+                t.apply(sel, f);
+                self.dirty = true;
+            }
+            return;
+        }
+        let sel = self.selected.clone();
+        if sel.is_empty() {
+            return;
+        }
+        self.begin();
+        for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+            let n = el.text.len();
+            el.text.apply(0..n, &f);
+            if let Some(t) = &mut el.table {
+                for cell in t.cells.iter_mut().flatten() {
+                    let n = cell.len();
+                    cell.apply(0..n, &f);
+                }
+            }
+        }
+        self.commit();
+    }
+
+    pub fn current_mark(&self) -> Option<Mark> {
+        let ed = self.editing.as_ref()?;
+        if let Some(t) = ed.typing {
+            return Some(t);
+        }
+        let t = self.edit_text()?;
+        let sel = ed.sel();
+        Some(if sel.is_empty() { t.mark_at(ed.caret) } else { t.marks[sel.start] })
+    }
+
+    pub fn delete_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.begin();
+        let sel = std::mem::take(&mut self.selected);
+        self.doc_mut().elements.retain(|e| !sel.contains(&e.id));
+        self.commit();
+    }
+
+    pub fn duplicate(&mut self, source: Vec<Element>, offset: V2) {
+        if source.is_empty() {
+            return;
+        }
+        self.begin();
+        self.selected.clear();
+        let mut map = HashMap::new();
+        let mut groups: HashMap<u64, u64> = HashMap::new();
+        for el in &source {
+            let id = self.add(el.shape, el.points.clone(), el.style);
+            map.insert(el.id, id);
+            let group = el.group.map(|g| {
+                *groups.entry(g).or_insert_with(|| {
+                    let d = &mut self.boards[self.active];
+                    d.next_id += 1;
+                    d.next_id - 1
+                })
+            });
+            let new = self.get_mut(id).unwrap();
+            new.text = el.text.clone();
+            new.table = el.table.clone();
+            new.file = el.file.clone();
+            new.pressures = el.pressures.clone();
+            new.group = group;
+            new.translate(offset);
+            self.selected.push(id);
+        }
+        for el in &source {
+            let id = map[&el.id];
+            let sb = el.start_bind.and_then(|b| map.get(&b).copied());
+            let eb = el.end_bind.and_then(|b| map.get(&b).copied());
+            let new = self.get_mut(id).unwrap();
+            new.start_bind = sb;
+            new.end_bind = eb;
+        }
+        self.commit();
+    }
+
+    pub fn selected_elements(&self) -> Vec<Element> {
+        self.doc().elements.iter().filter(|e| self.selected.contains(&e.id)).cloned().collect()
+    }
+
+    pub fn reorder(&mut self, to_front: bool) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.begin();
+        let sel = self.selected.clone();
+        let (s, rest): (Vec<Element>, Vec<Element>) =
+            self.doc_mut().elements.drain(..).partition(|e| sel.contains(&e.id));
+        self.doc_mut().elements = if to_front { [rest, s].concat() } else { [s, rest].concat() };
+        self.commit();
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.doc().elements.is_empty() || self.preview.is_some() {
+            return;
+        }
+        self.record_version(self.active, Some("Before clear".into()), cx);
+        self.begin();
+        self.doc_mut().elements.clear();
+        self.selected.clear();
+        self.commit();
+    }
+
+    pub fn zoom_at(&mut self, screen: V2, factor: f32) {
+        let mut v = self.view();
+        let world = v.to_world(screen);
+        v.zoom = (v.zoom * factor).clamp(0.05, 30.0);
+        v.pan = screen * (1.0 / v.zoom) - world;
+        self.set_view(v);
+    }
+
+    pub fn zoom_center(&mut self, factor: f32) {
+        self.zoom_at(self.viewport * 0.5, factor);
+    }
+
+    pub fn reset_zoom(&mut self) {
+        let mut v = self.view();
+        let center = v.to_world(self.viewport * 0.5);
+        v.zoom = 1.0;
+        v.pan = self.viewport * 0.5 - center;
+        self.set_view(v);
+    }
+
+    pub fn set_paper(&mut self, p: Paper) {
+        self.doc_mut().paper = p;
+        self.dirty = true;
+    }
+}

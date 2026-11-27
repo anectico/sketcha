@@ -1,0 +1,70 @@
+use super::*;
+
+impl Whiteboard {
+    pub fn add_layer(&mut self) {
+        self.begin();
+        let d = self.doc_mut();
+        let id = d.layers.iter().map(|l| l.id).max().unwrap_or(0) + 1;
+        let at = d.layer_index(d.active_layer) + 1;
+        d.layers.insert(at, Layer { id, name: format!("Layer {id}"), visible: true, locked: false });
+        d.active_layer = id;
+        self.commit();
+    }
+
+    pub fn layer_toggle(&mut self, id: u32, lock: bool) {
+        self.begin();
+        if let Some(l) = self.doc_mut().layers.iter_mut().find(|l| l.id == id) {
+            if lock { l.locked = !l.locked } else { l.visible = !l.visible }
+        }
+        let doc = self.doc();
+        let keep: Vec<u64> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|s| doc.elements.iter().any(|e| e.id == *s && doc.is_editable(e)))
+            .collect();
+        self.selected = keep;
+        self.commit();
+    }
+
+    pub fn delete_layer(&mut self) {
+        if self.doc().layers.len() < 2 {
+            return;
+        }
+        self.begin();
+        let d = self.doc_mut();
+        let id = d.active_layer;
+        d.layers.retain(|l| l.id != id);
+        d.elements.retain(|e| e.layer != id);
+        d.active_layer = d.layers.last().unwrap().id;
+        self.selected.clear();
+        self.commit();
+    }
+
+    pub fn move_layer(&mut self, up: bool) {
+        self.begin();
+        let d = self.doc_mut();
+        let i = d.layer_index(d.active_layer);
+        let j = if up { i + 1 } else { i.wrapping_sub(1) };
+        if j < d.layers.len() {
+            d.layers.swap(i, j);
+        }
+        self.commit();
+    }
+
+    pub fn selection_to_active_layer(&mut self) {
+        self.begin();
+        let sel = self.selected.clone();
+        let d = self.doc_mut();
+        let layer = d.active_layer;
+        for el in d.elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+            el.layer = layer;
+        }
+        self.commit();
+    }
+
+    pub fn set_active_layer(&mut self, id: u32) {
+        self.doc_mut().active_layer = id;
+        self.dirty = true;
+    }
+}

@@ -1,11 +1,9 @@
-//! Canvas painting: paper backgrounds, elements, selection chrome, and UI icons.
-
 use crate::app::{ACCENT, View};
 use crate::math::{MFont, MathLayout};
-use crate::rough::{Drawable, Seg};
-use crate::scene::{Element, FillStyle, Paper, Rect, Shape, Tool, V2, v2};
-use crate::text::CODE_BG;
-use crate::theme;
+use crate::render::rough::{Drawable, Seg};
+use crate::model::scene::{Element, FillStyle, Paper, Rect, Shape, Tool, V2, v2};
+use crate::model::text::CODE_BG;
+use crate::render::theme;
 use gpui::{
     App, BorderStyle, Bounds, Corners, FillOptions, FillRule, Font, FontStyle, FontWeight, Hsla, LineCap,
     LineJoin, PathBuilder, PathStyle, Pixels, Point, RenderImage, SharedString, StrokeOptions, TextAlign,
@@ -39,7 +37,6 @@ pub fn text_run(len: usize, f: Font, c: Hsla) -> TextRun {
 
 pub struct MathPaint {
     pub layout: Rc<MathLayout>,
-    /// World position of the formula's left baseline.
     pub origin: V2,
     pub color: u32,
 }
@@ -55,7 +52,6 @@ pub fn color_a(c: u32, a: f32) -> Hsla {
     h
 }
 
-/// Canvas ink colour (theme-mapped).
 fn ink(c: u32, a: f32) -> Hsla {
     color_a(theme::canvas(c), a)
 }
@@ -93,9 +89,7 @@ pub struct Frame {
     pub marquee: Option<Rect>,
     pub bind_hover: Option<Rect>,
     pub edit_cell: Option<Rect>,
-    /// Snapping guide lines (world space).
     pub guides: Vec<(V2, V2)>,
-    /// Presentation: everything outside this rect is covered.
     pub mask: Option<Rect>,
 }
 
@@ -207,7 +201,6 @@ fn paint_item(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) 
             Some(data) => {
                 let _ = window.paint_image(b, b, Corners::default(), data.clone(), 0, false);
                 if a < 1.0 {
-                    // Approximate opacity by veiling the image with the background.
                     window.paint_quad(gpui::fill(b, color_a(theme::bg(), 1.0 - a)));
                 }
             }
@@ -227,7 +220,6 @@ fn paint_item(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) 
     }
 }
 
-/// Paints elements fitted into `b` (library thumbnails). Text shows as plain glyphs.
 pub fn paint_thumbnail(els: &[Element], b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let Some(bb) = els.iter().map(|e| e.bounds().inflate(e.style.width)).reduce(|a, c| a.union(&c)) else { return };
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
@@ -236,7 +228,7 @@ pub fn paint_thumbnail(els: &[Element], b: Bounds<Pixels>, window: &mut Window, 
     let origin = v2(f32::from(b.origin.x), f32::from(b.origin.y)) + (v2(w, h) - sz * zoom) * 0.5;
     let view = View { pan: origin * (1.0 / zoom) - bb.min, zoom };
     for el in els {
-        let d = Rc::new(crate::rough::generate(el));
+        let d = Rc::new(crate::render::rough::generate(el));
         let item = PaintItem {
             drawable: d,
             alpha: el.style.opacity,
@@ -252,7 +244,7 @@ pub fn paint_thumbnail(els: &[Element], b: Bounds<Pixels>, window: &mut Window, 
                 continue;
             }
             let (family, base, o) = if el.shape == Shape::Code {
-                (crate::app::MONO_FONT, crate::text::CODE_FG, el.points[0] + v2(crate::scene::CODE_PAD, crate::scene::CODE_PAD))
+                (crate::app::MONO_FONT, crate::model::text::CODE_FG, el.points[0] + v2(crate::model::scene::CODE_PAD, crate::model::scene::CODE_PAD))
             } else {
                 (crate::app::HAND_FONT, theme::canvas(el.style.stroke), el.points[0])
             };
@@ -262,8 +254,8 @@ pub fn paint_thumbnail(els: &[Element], b: Bounds<Pixels>, window: &mut Window, 
                 }
                 let run = text_run(line.len(), font(family), color(base));
                 let shaped = window.text_system().shape_line(SharedString::from(line.to_string()), px(fs), &[run], None);
-                let p = view.to_screen(o + v2(0., i as f32 * el.style.font_size * crate::scene::TEXT_LINE_HEIGHT));
-                let _ = shaped.paint(point(px(p.x), px(p.y)), px(fs * crate::scene::TEXT_LINE_HEIGHT), TextAlign::Left, None, window, cx);
+                let p = view.to_screen(o + v2(0., i as f32 * el.style.font_size * crate::model::scene::TEXT_LINE_HEIGHT));
+                let _ = shaped.paint(point(px(p.x), px(p.y)), px(fs * crate::model::scene::TEXT_LINE_HEIGHT), TextAlign::Left, None, window, cx);
             }
         }
     }
@@ -375,14 +367,12 @@ fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
             let t = (30f32).to_radians().tan();
             let dx = l * 30f32.to_radians().cos();
             let mut lines = Vec::new();
-            // Verticals.
             let mut x = (tl.x / dx).floor() * dx;
             while x < br.x {
                 let sx = view.to_screen(v2(x, 0.)).x;
                 lines.push((v2(sx, 0.), v2(sx, h)));
                 x += dx;
             }
-            // Two diagonal families: y = ±t·x + c, with c spaced by l.
             let corners = [tl, v2(br.x, tl.y), br, v2(tl.x, br.y)];
             for sign in [1.0f32, -1.0] {
                 let cs = corners.map(|q| q.y - sign * t * q.x);
@@ -411,7 +401,6 @@ pub fn paint_scene(f: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &
     }
 
     if let Some(m) = f.mask {
-        // Cover everything outside the presented frame.
         let (a, b) = (view.to_screen(m.min), view.to_screen(m.max));
         let c = color(theme::bg());
         for r in [
@@ -457,8 +446,6 @@ pub fn paint_scene(f: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &
         window.paint_quad(quad(rect_bounds(a, b), px(0.), color_a(ACCENT, 0.08), px(1.), accent, BorderStyle::Solid));
     }
 }
-
-// ---- icons ----------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -692,7 +679,6 @@ fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
             }
         }
         Icon::Align(k) => {
-            // 0 left, 1 centre, 2 right, 3 top, 4 middle, 5 bottom.
             let bars = |path: &mut PathBuilder, horiz: bool, pos: [(f32, f32); 2]| {
                 for (i, (a, len)) in pos.iter().enumerate() {
                     let o = 7. + i as f32 * 7.;
