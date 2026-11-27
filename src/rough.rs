@@ -21,6 +21,61 @@ pub struct Drawable {
     pub hachure: Vec<Seg>,
     pub hachure_color: u32,
     pub hachure_width: f32,
+    /// Variable-width strokes (pen pressure) as filled outlines, nonzero fill rule.
+    pub ribbons: Vec<(Vec<V2>, u32)>,
+}
+
+/// Outline of a stroke whose half-width follows pen pressure.
+pub fn pressure_outline(pts: &[V2], pressures: &[f32], width: f32) -> Vec<V2> {
+    // Light smoothing of positions and pressures.
+    let n = pts.len();
+    let radius = |i: usize| {
+        let p = pressures.get(i).copied().unwrap_or(0.5).clamp(0.0, 1.0);
+        width * (0.2 + p * 1.1)
+    };
+    if n == 1 {
+        let r = radius(0).max(0.5);
+        return (0..16).map(|i| pts[0] + v2(1.0, 0.0).rotate(i as f32 / 16.0 * TAU) * r).collect();
+    }
+    let sm: Vec<V2> = (0..n)
+        .map(|i| {
+            if i == 0 || i == n - 1 { pts[i] } else { (pts[i - 1] + pts[i] * 2.0 + pts[i + 1]) * 0.25 }
+        })
+        .collect();
+    let rs: Vec<f32> = (0..n)
+        .map(|i| {
+            let a = radius(i.saturating_sub(1));
+            let b = radius((i + 1).min(n - 1));
+            (a + radius(i) * 2.0 + b) * 0.25
+        })
+        .collect();
+    let normal = |i: usize| {
+        let d = if i == 0 { sm[1] - sm[0] } else if i == n - 1 { sm[n - 1] - sm[n - 2] } else { sm[i + 1] - sm[i - 1] };
+        d.perp().norm()
+    };
+    let mut left = Vec::with_capacity(n);
+    let mut right = Vec::with_capacity(n);
+    for i in 0..n {
+        let nm = normal(i);
+        left.push(sm[i] + nm * rs[i]);
+        right.push(sm[i] - nm * rs[i]);
+    }
+    let mut out = left;
+    // Round end cap.
+    let end_dir = (sm[n - 1] - sm[n - 2]).norm();
+    let ne = normal(n - 1);
+    for k in 1..8 {
+        let a = k as f32 / 8.0 * PI;
+        out.push(sm[n - 1] + (ne * a.cos() + end_dir * a.sin()) * rs[n - 1]);
+    }
+    out.extend(right.into_iter().rev());
+    let start_dir = (sm[0] - sm[1]).norm();
+    let ns = normal(0) * -1.0;
+    for k in 1..8 {
+        let a = k as f32 / 8.0 * PI;
+        out.push(sm[0] + (ns * a.cos() + start_dir * a.sin()) * rs[0]);
+    }
+    out
 }
 
 pub struct Rng(u32);
@@ -239,7 +294,22 @@ pub fn generate(el: &Element) -> Drawable {
                 }
             }
         }
+        Shape::Pencil if !el.pressures.is_empty() => {
+            d.ribbons.push((pressure_outline(&el.points, &el.pressures, el.style.width), el.style.stroke));
+        }
         Shape::Pencil => smooth(&mut d.stroke, &el.points),
+        Shape::Frame => {
+            if let Some(fill) = el.style.fill {
+                d.solids.push((b.corners().to_vec(), fill));
+            }
+            let c = b.corners();
+            for i in 0..4 {
+                d.stroke.push(Seg::Move(c[i]));
+                d.stroke.push(Seg::Line(c[(i + 1) % 4]));
+            }
+            d.stroke_width = 1.25;
+            d.stroke_color = FRAME_STROKE;
+        }
         Shape::Table => {
             let t = el.table.as_ref().unwrap();
             rough_polygon(&mut d.stroke, &b.corners(), r, &mut rng);
@@ -255,7 +325,9 @@ pub fn generate(el: &Element) -> Drawable {
             }
             d.stroke_width = el.style.width.min(2.0);
         }
-        Shape::Text | Shape::Code | Shape::Math => {}
+        Shape::Text | Shape::Code | Shape::Math | Shape::Image => {}
     }
     d
 }
+
+pub const FRAME_STROKE: u32 = 0x9a9aac;

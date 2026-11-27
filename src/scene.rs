@@ -114,11 +114,13 @@ pub enum Tool {
     Code,
     Math,
     Table,
+    Image,
+    Frame,
     Eraser,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Hand,
         Tool::Select,
         Tool::Rectangle,
@@ -132,6 +134,8 @@ impl Tool {
         Tool::Code,
         Tool::Math,
         Tool::Table,
+        Tool::Image,
+        Tool::Frame,
         Tool::Eraser,
     ];
 
@@ -150,6 +154,8 @@ impl Tool {
             Tool::Code => "C",
             Tool::Math => "F",
             Tool::Table => "B",
+            Tool::Image => "I",
+            Tool::Frame => "S",
             Tool::Eraser => "E",
         }
     }
@@ -170,6 +176,7 @@ impl Tool {
             Tool::Code => Shape::Code,
             Tool::Math => Shape::Math,
             Tool::Table => Shape::Table,
+            Tool::Frame => Shape::Frame,
             _ => return None,
         })
     }
@@ -187,6 +194,8 @@ pub enum Shape {
     Code,
     Math,
     Table,
+    Image,
+    Frame,
 }
 
 impl Shape {
@@ -198,7 +207,11 @@ impl Shape {
     }
     /// Shapes an arrow can attach to.
     pub fn bindable(self) -> bool {
-        !matches!(self, Shape::Arrow | Shape::Line | Shape::Pencil)
+        !matches!(self, Shape::Arrow | Shape::Line | Shape::Pencil | Shape::Frame)
+    }
+    /// Shapes whose bounds are a fixed block (text-like or rectangular content).
+    pub fn is_block(self) -> bool {
+        matches!(self, Shape::Text | Shape::Code | Shape::Math | Shape::Table | Shape::Image)
     }
 }
 
@@ -245,6 +258,9 @@ pub const MATH_PAD: f32 = 10.0;
 pub const MATH_SRC_FS: f32 = 14.0;
 pub const CELL_PAD_X: f32 = 10.0;
 pub const CELL_PAD_Y: f32 = 6.0;
+/// Frame title size and gap above the frame (world units).
+pub const FRAME_LABEL_FS: f32 = 15.0;
+pub const FRAME_LABEL_GAP: f32 = 6.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Table {
@@ -348,6 +364,15 @@ pub struct Element {
     pub start_bind: Option<u64>,
     #[serde(default)]
     pub end_bind: Option<u64>,
+    /// Image elements: id of the image file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Elements sharing a group id select and move together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
+    /// Pen pressure per point (pencil strokes drawn with a stylus).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pressures: Vec<f32>,
     /// Measured text block size in world units (filled in by the view).
     #[serde(skip)]
     pub measured: V2,
@@ -368,6 +393,9 @@ impl Element {
             layer,
             start_bind: None,
             end_bind: None,
+            file: None,
+            group: None,
+            pressures: Vec::new(),
             measured: V2::default(),
             measured_key: 0,
         }
@@ -455,15 +483,23 @@ impl Element {
                         .collect(),
                 )
             }
-            Shape::Text | Shape::Code | Shape::Math | Shape::Table => Some(b.corners().to_vec()),
+            Shape::Text | Shape::Code | Shape::Math | Shape::Table | Shape::Image | Shape::Frame => {
+                Some(b.corners().to_vec())
+            }
             _ => None,
         }
     }
 
     pub fn hit(&self, p: V2, tol: f32) -> bool {
         let tol = tol + self.style.width * 0.5;
-        if matches!(self.shape, Shape::Text | Shape::Code | Shape::Math | Shape::Table) {
+        if self.shape.is_block() {
             return self.bounds().inflate(tol).contains(p);
+        }
+        if self.shape == Shape::Frame {
+            // Frames are picked by their title or edge, so their contents stay clickable.
+            let b = self.bounds();
+            return self.frame_label_rect().inflate(tol).contains(p)
+                || polyline_distance(&b.corners(), true, p) <= tol * 1.5;
         }
         if let Some(poly) = self.polygon() {
             if self.style.fill.is_some() && point_in_polygon(p, &poly) {
@@ -492,6 +528,19 @@ impl Element {
             .iter()
             .map(|p| v2(to_a.x + (p.x - from.min.x) * sx, to_a.y + (p.y - from.min.y) * sy))
             .collect();
+    }
+
+    /// The frame's title area, just above its top-left corner.
+    pub fn frame_label_rect(&self) -> Rect {
+        let b = self.bounds();
+        let w = (self.text.len().max(5) as f32 * FRAME_LABEL_FS * 0.6 + 8.0).min(b.size().x.max(60.0));
+        let h = FRAME_LABEL_FS * TEXT_LINE_HEIGHT;
+        let min = v2(b.min.x, b.min.y - FRAME_LABEL_GAP - h);
+        Rect { min, max: min + v2(w, h) }
+    }
+
+    pub fn is_finite(&self) -> bool {
+        self.points.iter().all(|p| p.x.is_finite() && p.y.is_finite())
     }
 
     /// Where the LaTeX source editor sits (below the formula) while editing.
@@ -611,9 +660,24 @@ pub struct Snapshot {
     pub layers: Vec<Layer>,
 }
 
+pub fn new_uid() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let t = crate::web::now_ms() as u64;
+    let mut x = t ^ ((n as u64) << 40) ^ 0x9e37_79b9_7f4a_7c15;
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    format!("{t:x}-{x:016x}")
+}
+
 /// One board (tab). Persisted to local storage.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Doc {
+    /// Stable id (keys the board's version history).
+    #[serde(default = "new_uid")]
+    pub uid: String,
     pub name: String,
     pub elements: Vec<Element>,
     pub layers: Vec<Layer>,
@@ -631,6 +695,7 @@ pub struct Doc {
 impl Doc {
     pub fn new(name: impl Into<String>) -> Doc {
         Doc {
+            uid: new_uid(),
             name: name.into(),
             elements: Vec::new(),
             layers: vec![Layer { id: 1, name: "Layer 1".into(), visible: true, locked: false }],
@@ -657,11 +722,30 @@ impl Doc {
         let mut idx: Vec<usize> = (0..self.elements.len())
             .filter(|i| self.layer(self.elements[*i].layer).is_none_or(|l| l.visible))
             .collect();
-        idx.sort_by_key(|i| self.layer_index(self.elements[*i].layer));
+        // Frames sit beneath everything else on their layer.
+        idx.sort_by_key(|i| {
+            let e = &self.elements[*i];
+            (self.layer_index(e.layer), e.shape != Shape::Frame)
+        });
         idx
     }
 
     pub fn is_editable(&self, el: &Element) -> bool {
         self.layer(el.layer).is_none_or(|l| l.visible && !l.locked)
+    }
+
+    /// Frames in presentation order: top-to-bottom rows, then left-to-right.
+    pub fn frames(&self) -> Vec<u64> {
+        let mut f: Vec<(Rect, u64)> = self
+            .elements
+            .iter()
+            .filter(|e| e.shape == Shape::Frame && self.layer(e.layer).is_none_or(|l| l.visible))
+            .map(|e| (e.bounds(), e.id))
+            .collect();
+        f.sort_by(|(a, _), (b, _)| {
+            let row = |r: &Rect| (r.min.y / 80.0).round() as i64;
+            row(a).cmp(&row(b)).then(a.min.x.total_cmp(&b.min.x))
+        });
+        f.into_iter().map(|(_, id)| id).collect()
     }
 }

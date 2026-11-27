@@ -31,6 +31,7 @@ impl From<RichTextRepr> for RichText {
         let chars: Vec<char> = r.text.chars().collect();
         let mut marks = Vec::with_capacity(chars.len());
         for (len, m) in r.runs {
+            let len = len.min(chars.len() - marks.len());
             marks.extend(std::iter::repeat_n(m, len));
         }
         marks.resize(chars.len(), Mark::default());

@@ -4,17 +4,20 @@ use crate::math::MathLayout;
 use crate::rough::Drawable;
 use crate::scene::Element;
 use crate::scene::*;
-use crate::storage;
-use crate::web;
+use crate::storage::{self, Files, LibItem, Version};
+use crate::templates::Template;
 use crate::text::{Mark, RichText, parse_table};
+use crate::theme;
+use crate::web::{self, Decoded, Inbox};
 use gpui::{
-    ClipboardItem, Context, EntityInputHandler, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, SharedString, TextRun,
-    UTF16Selection, Window, font, px,
+    ClipboardEntry, ClipboardItem, Context, EntityInputHandler, FocusHandle, KeyDownEvent, KeyUpEvent,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, RenderImage, ScrollEvent,
+    SharedString, TextRun, TouchDragEvent, TouchPhase, UTF16Selection, Window, font, px,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const ACCENT: u32 = 0x6965db;
@@ -45,7 +48,7 @@ impl View {
 pub enum Drag {
     None,
     Creating { id: u64 },
-    Moving { start: V2, originals: Vec<(u64, Vec<V2>)> },
+    Moving { start: V2, originals: Vec<(u64, Vec<V2>)>, bounds: Rect },
     Resizing { id: u64, corner: usize, original: Element },
     Marquee { start: V2, current: V2 },
     Panning { last: V2 },
@@ -78,6 +81,50 @@ impl Editing {
     }
 }
 
+pub enum ImgState {
+    Loading,
+    Ready(Arc<RenderImage>),
+    Missing,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Side {
+    Layers,
+    Library,
+    History,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Menu {
+    File,
+    Paper,
+    Templates,
+}
+
+pub struct Present {
+    pub frames: Vec<u64>,
+    pub index: usize,
+    saved: View,
+    pub fitted_for: V2,
+}
+
+pub struct Preview {
+    pub index: usize,
+    stash: (Vec<Element>, Vec<Layer>, Paper),
+}
+
+/// Minimum time between automatic versions of a board being edited.
+const VERSION_EVERY_MS: f64 = 120_000.0;
+
+pub fn render_image(d: &Decoded) -> Option<Arc<RenderImage>> {
+    let mut buf = d.rgba.clone();
+    for px in buf.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let img = image::RgbaImage::from_raw(d.w, d.h, buf)?;
+    Some(Arc::new(RenderImage::new([image::Frame::new(img)])))
+}
+
 pub struct Whiteboard {
     pub focus: FocusHandle,
     pub boards: Vec<Doc>,
@@ -101,31 +148,76 @@ pub struct Whiteboard {
     pub dirty: bool,
     pub saved_ok: bool,
     pub viewport: V2,
-    pub layers_open: bool,
+    pub side: Option<Side>,
+    pub menu: Option<Menu>,
     pub loaded: bool,
     saving: bool,
     pub toast: Option<String>,
     toast_seq: u64,
+    pub images: HashMap<String, ImgState>,
+    pub files: Files,
+    pub want_images: Vec<String>,
+    pub guides: Vec<(V2, V2)>,
+    pub snap: bool,
+    pub dark: bool,
+    pub present: Option<Present>,
+    anim_seq: u64,
+    pub history: Vec<Version>,
+    pub history_uid: String,
+    pub history_loading: bool,
+    pub preview: Option<Preview>,
+    edited: HashSet<String>,
+    last_version: HashMap<String, f64>,
+    pub library: Vec<LibItem>,
+    pub builtin_library: Vec<(&'static str, Vec<Element>)>,
+    pinching: bool,
+    pinch_last: (f32, V2),
+    touch_blocked: bool,
+    last_tap: (f64, V2),
 }
 
 impl Whiteboard {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        web::install_input();
+        // Touch pinch and dropped/picked images arrive through a small inbox.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let msgs = web::inbox();
+                if msgs.is_empty() {
+                    continue;
+                }
+                if this.update_in(cx, |this, _window, cx| this.handle_inbox(msgs, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         // Load saved boards, then autosave whenever something changed.
         cx.spawn(async move |this, cx| {
             let saved = storage::load().await;
+            let library = storage::load_library().await;
             let loaded = this.update(cx, |this, cx| {
+                let mut dark = None;
                 match saved {
                     Some(s) => {
                         this.active = s.active.min(s.boards.len() - 1);
                         this.boards = s.boards;
+                        dark = s.dark;
                     }
                     None => {
                         this.boards = vec![crate::demo::welcome_board()];
                         this.active = 0;
                         this.dirty = true;
                     }
+                }
+                this.set_dark(dark.unwrap_or_else(web::system_dark));
+                this.library = library;
+                let now = web::now_ms();
+                for b in &this.boards {
+                    this.last_version.insert(b.uid.clone(), now);
                 }
                 this.loaded = true;
                 // Write once right away so data migrates to (and is verified in) IndexedDB.
@@ -138,13 +230,26 @@ impl Whiteboard {
                 return;
             }
             web::persist();
+            // Drop stored images nothing refers to any more.
+            let history_files = storage::all_history_files().await;
+            let used = this.update(cx, |this, _| {
+                let mut used = history_files;
+                used.extend(this.files.keys().cloned());
+                used.extend(storage::files_used(this.boards.iter().flat_map(|b| &b.elements)));
+                used.extend(storage::files_used(this.library.iter().flat_map(|l| &l.elements)));
+                used
+            });
+            if let Ok(used) = used {
+                storage::collect_garbage(used).await;
+            }
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                let job = this.update(cx, |this, _| {
-                    if this.loaded && this.dirty && !this.saving {
+                let job = this.update(cx, |this, cx| {
+                    this.version_tick(cx);
+                    if this.loaded && this.dirty && !this.saving && this.preview.is_none() {
                         this.dirty = false;
                         this.saving = true;
-                        Some(storage::serialize(&this.boards, this.active))
+                        Some(storage::serialize(&this.boards, this.active, this.dark))
                     } else {
                         None
                     }
@@ -199,12 +304,774 @@ impl Whiteboard {
             dirty: false,
             saved_ok: true,
             viewport: v2(1200., 800.),
-            layers_open: true,
+            side: Some(Side::Layers),
+            menu: None,
             loaded: false,
             saving: false,
             toast: None,
             toast_seq: 0,
+            images: HashMap::new(),
+            files: Files::new(),
+            want_images: Vec::new(),
+            guides: Vec::new(),
+            snap: true,
+            dark: false,
+            present: None,
+            anim_seq: 0,
+            history: Vec::new(),
+            history_uid: String::new(),
+            history_loading: false,
+            preview: None,
+            edited: HashSet::new(),
+            last_version: HashMap::new(),
+            library: Vec::new(),
+            builtin_library: crate::templates::builtin_library(),
+            pinching: false,
+            pinch_last: (0.0, v2(0., 0.)),
+            touch_blocked: false,
+            last_tap: (0.0, v2(0., 0.)),
         }
+    }
+
+    // ---- theme -------------------------------------------------------------------------
+
+    pub fn set_dark(&mut self, on: bool) {
+        self.dark = on;
+        theme::set_dark(on);
+        web::page_dark(on);
+        self.dirty = true;
+    }
+
+    // ---- inbox (touch pinch, dropped images) ------------------------------------------
+
+    fn handle_inbox(&mut self, msgs: Vec<Inbox>, cx: &mut Context<Self>) {
+        for m in msgs {
+            match m {
+                Inbox::Pinch { phase: 0, dist, x, y } => {
+                    if self.present.is_some() || self.preview.is_some() {
+                        self.pinching = true;
+                    } else {
+                        self.cancel_drag();
+                        self.pinching = true;
+                    }
+                    self.touch_blocked = true;
+                    self.pinch_last = (dist, v2(x, y));
+                }
+                Inbox::Pinch { phase: 1, dist, x, y } if self.pinching && self.present.is_none() => {
+                    let (d0, c0) = self.pinch_last;
+                    let c = v2(x, y);
+                    if d0 > 1.0 && dist > 1.0 {
+                        self.zoom_at(c, dist / d0);
+                    }
+                    let mut v = self.view();
+                    v.pan = v.pan + (c - c0) * (1.0 / v.zoom);
+                    self.set_view(v);
+                    self.pinch_last = (dist, c);
+                }
+                Inbox::Pinch { phase: 2, .. } => self.pinching = false,
+                Inbox::Pinch { .. } => {}
+                Inbox::Image { key, x, y } => {
+                    if let Some(d) = web::take_decoded(key) {
+                        let at = (x.is_finite() && y.is_finite()).then_some(v2(x, y));
+                        self.add_image(d, at, cx);
+                    }
+                }
+                Inbox::Error(e) => self.show_toast(e, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Abandons an in-progress pointer action (a second finger turned it into a pinch).
+    fn cancel_drag(&mut self) {
+        match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::Creating { id } => {
+                self.doc_mut().elements.retain(|e| e.id != id);
+                self.selected.clear();
+                self.pending = None;
+            }
+            Drag::Moving { .. } | Drag::Resizing { .. } | Drag::Erasing { .. } => {
+                if let Some(s) = self.pending.take() {
+                    let d = self.doc_mut();
+                    d.elements = s.elements;
+                    d.layers = s.layers;
+                }
+                self.erasing.clear();
+            }
+            _ => {}
+        }
+        self.guides.clear();
+        self.bind_hover = None;
+    }
+
+    pub fn on_touch_drag(&mut self, ev: &TouchDragEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev.phase {
+            TouchPhase::Started => {
+                self.touch_blocked = self.pinching;
+                if self.touch_blocked {
+                    return;
+                }
+                let pos = ev.start_position;
+                let s = pv(pos);
+                // With a pen in use, fingers only pan (palm rejection).
+                if self.present.is_none()
+                    && self.editing.is_none()
+                    && (web::pen_active() || self.tool == Tool::Hand || self.preview.is_some())
+                {
+                    self.finish_editing();
+                    self.drag = Drag::Panning { last: s };
+                    cx.notify();
+                    return;
+                }
+                let now = web::now_ms();
+                let click_count = if now - self.last_tap.0 < 350.0 && (s - self.last_tap.1).len() < 24.0 { 2 } else { 1 };
+                self.last_tap = (now, s);
+                let ev = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: pos,
+                    modifiers: Modifiers::default(),
+                    click_count,
+                    first_mouse: false,
+                };
+                self.on_mouse_down(&ev, window, cx);
+            }
+            TouchPhase::Moved => {
+                if self.touch_blocked {
+                    return;
+                }
+                let ev = MouseMoveEvent { position: ev.position, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::default() };
+                self.on_mouse_move(&ev, window, cx);
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if std::mem::take(&mut self.touch_blocked) {
+                    return;
+                }
+                self.on_mouse_up(cx);
+            }
+        }
+    }
+
+    // ---- images ----------------------------------------------------------------------
+
+    /// Places a decoded image on the board at a screen point (or the viewport centre).
+    pub fn add_image(&mut self, d: Decoded, screen: Option<V2>, cx: &mut Context<Self>) {
+        if self.preview.is_some() || self.present.is_some() {
+            return;
+        }
+        let file = storage::file_id(&d.url);
+        if let Some(img) = render_image(&d) {
+            self.images.insert(file.clone(), ImgState::Ready(img));
+        }
+        if !self.files.contains_key(&file) {
+            self.files.insert(file.clone(), d.url.clone());
+            let (id, url) = (file.clone(), d.url.clone());
+            cx.spawn(async move |this, cx| {
+                if !storage::save_file(&id, &url).await {
+                    let _ = this.update(cx, |this, cx| this.show_toast("Couldn't store the image — use Backup all", cx));
+                }
+            })
+            .detach();
+        }
+        self.finish_editing();
+        let view = self.view();
+        let at = view.to_world(screen.unwrap_or(self.viewport * 0.5));
+        let (w, h) = (d.w as f32, d.h as f32);
+        let max = self.viewport * (0.6 / view.zoom);
+        let k = (max.x / w).min(max.y / h).min(1.0);
+        let size = v2(w * k, h * k);
+        self.begin();
+        let mut style = self.style;
+        style.opacity = 1.0;
+        let id = self.add(Shape::Image, vec![at - size * 0.5, at + size * 0.5], style);
+        self.get_mut(id).unwrap().file = Some(file);
+        self.selected = vec![id];
+        self.tool = Tool::Select;
+        self.commit();
+        cx.notify();
+    }
+
+    /// Starts loading any images referenced but not yet decoded.
+    pub fn load_images(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        for id in ids {
+            if self.images.contains_key(&id) {
+                continue;
+            }
+            self.images.insert(id.clone(), ImgState::Loading);
+            let known = self.files.get(&id).cloned();
+            cx.spawn(async move |this, cx| {
+                let url = match known {
+                    Some(u) => Some(u),
+                    None => storage::load_file(&id).await,
+                };
+                let dec = match &url {
+                    Some(u) => web::decode_url(u).await,
+                    None => None,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    match (dec.as_ref().and_then(render_image), url) {
+                        (Some(img), Some(url)) => {
+                            this.images.insert(id.clone(), ImgState::Ready(img));
+                            this.files.insert(id, url);
+                        }
+                        _ => {
+                            this.images.insert(id, ImgState::Missing);
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Images pasted from the clipboard.
+    fn paste_images(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        let mut any = false;
+        let at = self.cursor;
+        for (i, e) in item.entries().iter().enumerate() {
+            if let ClipboardEntry::Image(img) = e {
+                any = true;
+                let task = web::decode_bytes(&img.bytes);
+                let at = at + v2(24.0 * i as f32, 24.0 * i as f32);
+                cx.spawn(async move |this, cx| {
+                    let d = task.await;
+                    let _ = this.update(cx, |this, cx| match d {
+                        Some(d) => this.add_image(d, Some(at), cx),
+                        None => this.show_toast("Couldn't read the pasted image", cx),
+                    });
+                })
+                .detach();
+            }
+        }
+        any
+    }
+
+    // ---- version history ------------------------------------------------------------
+
+    fn version_tick(&mut self, cx: &mut Context<Self>) {
+        if !self.loaded || self.preview.is_some() || self.edited.is_empty() {
+            return;
+        }
+        let now = web::now_ms();
+        let due: Vec<usize> = (0..self.boards.len())
+            .filter(|i| {
+                let uid = &self.boards[*i].uid;
+                self.edited.contains(uid) && now - self.last_version.get(uid).copied().unwrap_or(0.0) >= VERSION_EVERY_MS
+            })
+            .collect();
+        for i in due {
+            self.record_version(i, None, cx);
+        }
+    }
+
+    pub fn record_version(&mut self, idx: usize, name: Option<String>, cx: &mut Context<Self>) {
+        if self.preview.is_some() && idx == self.active {
+            return;
+        }
+        let now = web::now_ms();
+        let d = &self.boards[idx];
+        let v = Version { at: now, name, elements: d.elements.clone(), layers: d.layers.clone(), paper: d.paper };
+        let uid = d.uid.clone();
+        self.edited.remove(&uid);
+        self.last_version.insert(uid.clone(), now);
+        cx.spawn(async move |this, cx| {
+            let mut h = storage::load_history(&uid).await;
+            h.push(v);
+            storage::thin_history(&mut h, now);
+            storage::save_history(&uid, &h).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.history_uid == uid {
+                    this.history = h;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_history(&mut self, cx: &mut Context<Self>) {
+        self.side = Some(Side::History);
+        let uid = self.doc().uid.clone();
+        if self.history_uid == uid && !self.history.is_empty() {
+            return;
+        }
+        self.history_uid = uid.clone();
+        self.history.clear();
+        self.history_loading = true;
+        cx.spawn(async move |this, cx| {
+            let h = storage::load_history(&uid).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.history_uid == uid {
+                    this.history = h;
+                    this.history_loading = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn preview_version(&mut self, index: usize) {
+        let Some(v) = self.history.get(index).cloned() else { return };
+        self.finish_editing();
+        self.selected.clear();
+        self.drag = Drag::None;
+        let stash = match self.preview.take() {
+            Some(p) => p.stash,
+            None => {
+                let d = self.doc_mut();
+                (std::mem::take(&mut d.elements), std::mem::take(&mut d.layers), d.paper)
+            }
+        };
+        let d = self.doc_mut();
+        d.elements = v.elements;
+        d.layers = v.layers;
+        d.paper = v.paper;
+        if d.layer(d.active_layer).is_none() {
+            d.active_layer = d.layers[0].id;
+        }
+        self.preview = Some(Preview { index, stash });
+    }
+
+    pub fn end_preview(&mut self) {
+        if let Some(p) = self.preview.take() {
+            let d = self.doc_mut();
+            (d.elements, d.layers, d.paper) = p.stash;
+            if d.layer(d.active_layer).is_none() {
+                d.active_layer = d.layers[0].id;
+            }
+        }
+    }
+
+    pub fn restore_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.preview.take() else { return };
+        let at = self.history.get(p.index).map(|v| v.at).unwrap_or(0.0);
+        // Keep the current state as a version too, so restoring is never destructive.
+        let now = web::now_ms();
+        let uid = self.doc().uid.clone();
+        let before = Version {
+            at: now,
+            name: Some("Before restore".into()),
+            elements: p.stash.0.clone(),
+            layers: p.stash.1.clone(),
+            paper: p.stash.2,
+        };
+        cx.spawn(async move |this, cx| {
+            let mut h = storage::load_history(&uid).await;
+            h.push(before);
+            storage::thin_history(&mut h, now);
+            storage::save_history(&uid, &h).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.history_uid == uid {
+                    this.history = h;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.push_undo(Snapshot { elements: p.stash.0, layers: p.stash.1 });
+        self.update_bindings();
+        self.show_toast(format!("Restored the version from {}", web::format_time(at)), cx);
+    }
+
+    // ---- presentation -------------------------------------------------------------
+
+    pub fn start_presenting(&mut self, cx: &mut Context<Self>) {
+        self.end_preview();
+        let frames = self.doc().frames();
+        if frames.is_empty() {
+            self.show_toast("Add frames first (Frame tool, S) — each frame is a slide", cx);
+            return;
+        }
+        self.finish_editing();
+        self.menu = None;
+        // Start from the selected frame, if any.
+        let start = self.selected.iter().find_map(|id| frames.iter().position(|f| f == id)).unwrap_or(0);
+        self.selected.clear();
+        self.drag = Drag::None;
+        self.present = Some(Present { frames, index: start, saved: self.view(), fitted_for: self.viewport });
+        self.go_to_slide(start as isize, false, cx);
+    }
+
+    pub fn stop_presenting(&mut self) {
+        if let Some(p) = self.present.take() {
+            self.anim_seq += 1;
+            let d = self.doc_mut();
+            d.pan = p.saved.pan;
+            d.zoom = p.saved.zoom;
+        }
+    }
+
+    fn slide_view(&self, id: u64) -> Option<View> {
+        let r = self.get(id)?.bounds();
+        let s = r.size();
+        let zoom = (self.viewport.x / s.x.max(1.0)).min(self.viewport.y / s.y.max(1.0)) * 0.96;
+        Some(View { zoom, pan: self.viewport * (0.5 / zoom) - r.center() })
+    }
+
+    pub fn go_to_slide(&mut self, i: isize, animate: bool, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.present else { return };
+        let i = i.clamp(0, p.frames.len() as isize - 1) as usize;
+        p.index = i;
+        p.fitted_for = self.viewport;
+        let id = p.frames[i];
+        let Some(target) = self.slide_view(id) else { return };
+        if !animate {
+            self.anim_seq += 1;
+            let d = self.doc_mut();
+            d.pan = target.pan;
+            d.zoom = target.zoom;
+            cx.notify();
+            return;
+        }
+        self.anim_seq += 1;
+        let seq = self.anim_seq;
+        let from = self.view();
+        let vp = self.viewport;
+        cx.spawn(async move |this, cx| {
+            let steps = 14;
+            let (c0, c1) = (from.to_world(vp * 0.5), target.to_world(vp * 0.5));
+            let (z0, z1) = (from.zoom.ln(), target.zoom.ln());
+            for k in 1..=steps {
+                cx.background_executor().timer(Duration::from_millis(16)).await;
+                let t = k as f32 / steps as f32;
+                let e = if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 };
+                let zoom = (z0 + (z1 - z0) * e).exp();
+                let c = c0.lerp(c1, e);
+                let ok = this.update(cx, |this, cx| {
+                    if this.anim_seq != seq || this.present.is_none() {
+                        return false;
+                    }
+                    let d = this.doc_mut();
+                    d.zoom = zoom;
+                    d.pan = vp * (0.5 / zoom) - c;
+                    cx.notify();
+                    true
+                });
+                if !matches!(ok, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Keeps the current slide fitted when the window is resized.
+    pub fn refit_slide(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = &self.present {
+            if (p.fitted_for - self.viewport).len() > 0.5 {
+                let i = p.index as isize;
+                self.go_to_slide(i, false, cx);
+            }
+        }
+    }
+
+    // ---- templates & library --------------------------------------------------------
+
+    pub fn new_board_from(&mut self, t: &Template) {
+        self.leave_board();
+        let mut doc = (t.build)();
+        let base = if t.name == "Blank" { format!("Board {}", self.boards.len() + 1) } else { t.name.to_string() };
+        let mut name = base.clone();
+        let mut n = 2;
+        while self.boards.iter().any(|b| b.name == name) {
+            name = format!("{base} {n}");
+            n += 1;
+        }
+        doc.name = name;
+        self.last_version.insert(doc.uid.clone(), web::now_ms());
+        self.boards.push(doc);
+        self.active = self.boards.len() - 1;
+        self.menu = None;
+        self.fit_to_content();
+        self.save();
+    }
+
+    /// Zooms and pans so the whole board is visible (never zooming in past 100%).
+    pub fn fit_to_content(&mut self) {
+        let Some(b) = self
+            .doc()
+            .elements
+            .iter()
+            .map(|e| if e.shape == Shape::Frame { e.bounds().union(&e.frame_label_rect()) } else { e.bounds() })
+            .reduce(|a, c| a.union(&c))
+        else {
+            return;
+        };
+        // Leave room for the toolbars and panels.
+        let avail = self.viewport - v2(500., 220.);
+        let s = b.size();
+        let zoom = (avail.x.max(200.) / s.x.max(1.)).min(avail.y.max(200.) / s.y.max(1.)).min(1.0);
+        let center = b.center() + v2(-30. / zoom, 10. / zoom);
+        self.set_view(View { zoom, pan: self.viewport * (0.5 / zoom) - center });
+    }
+
+    pub fn add_to_library(&mut self, cx: &mut Context<Self>) {
+        let mut els: Vec<Element> = self.selected_elements();
+        if els.is_empty() {
+            return;
+        }
+        let b = els.iter().map(|e| e.bounds()).reduce(|a, c| a.union(&c)).unwrap();
+        for e in &mut els {
+            e.translate(v2(0., 0.) - b.min);
+        }
+        let name = els
+            .iter()
+            .find(|e| matches!(e.shape, Shape::Text | Shape::Frame) && !e.text.is_blank())
+            .map(|e| e.text.to_string().lines().next().unwrap_or("").chars().take(18).collect::<String>())
+            .unwrap_or_else(|| format!("Item {}", self.library.len() + 1));
+        self.library.push(LibItem { name: name.clone(), elements: els });
+        self.side = Some(Side::Library);
+        self.save_library(cx);
+        self.show_toast(format!("Added “{name}” to the library"), cx);
+    }
+
+    pub fn remove_from_library(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.library.len() {
+            self.library.remove(i);
+            self.save_library(cx);
+        }
+    }
+
+    fn save_library(&mut self, cx: &mut Context<Self>) {
+        let items = self.library.clone();
+        cx.spawn(async move |this, cx| {
+            if !storage::save_library(&items).await {
+                let _ = this.update(cx, |this, cx| this.show_toast("Couldn't save the library", cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Inserts library elements at the centre of the view, selected.
+    pub fn insert_elements(&mut self, els: Vec<Element>) {
+        if els.is_empty() || self.preview.is_some() {
+            return;
+        }
+        self.finish_editing();
+        let b = els.iter().map(|e| e.bounds()).reduce(|a, c| a.union(&c)).unwrap();
+        let center = self.view().to_world(self.viewport * 0.5);
+        let ungrouped = els.len() > 1 && els.iter().all(|e| e.group.is_none());
+        self.duplicate(els, center - b.center());
+        if ungrouped {
+            // Multi-part library items stay together.
+            let d = self.doc_mut();
+            let gid = d.next_id;
+            d.next_id += 1;
+            let sel = self.selected.clone();
+            for e in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+                e.group = Some(gid);
+            }
+        }
+        self.tool = Tool::Select;
+    }
+
+    // ---- groups, alignment, snapping ---------------------------------------------------
+
+    /// Adds every member of any selected element's group to the selection.
+    pub fn expand_groups(&mut self) {
+        let groups: HashSet<u64> = self.doc().elements.iter().filter(|e| self.selected.contains(&e.id)).filter_map(|e| e.group).collect();
+        if groups.is_empty() {
+            return;
+        }
+        let doc = self.doc();
+        let extra: Vec<u64> = doc
+            .elements
+            .iter()
+            .filter(|e| e.group.is_some_and(|g| groups.contains(&g)) && !self.selected.contains(&e.id) && doc.is_editable(e))
+            .map(|e| e.id)
+            .collect();
+        self.selected.extend(extra);
+    }
+
+    pub fn group_selected(&mut self) {
+        if self.selected.len() < 2 {
+            return;
+        }
+        self.begin();
+        let d = self.doc_mut();
+        let gid = d.next_id;
+        d.next_id += 1;
+        let sel = self.selected.clone();
+        for e in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+            e.group = Some(gid);
+        }
+        self.commit();
+    }
+
+    pub fn ungroup_selected(&mut self) {
+        let sel = self.selected.clone();
+        if !self.doc().elements.iter().any(|e| sel.contains(&e.id) && e.group.is_some()) {
+            return;
+        }
+        self.begin();
+        for e in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+            e.group = None;
+        }
+        self.commit();
+    }
+
+    pub fn selection_grouped(&self) -> bool {
+        let els: Vec<&Element> = self.doc().elements.iter().filter(|e| self.selected.contains(&e.id)).collect();
+        els.len() > 1 && els[0].group.is_some() && els.iter().all(|e| e.group == els[0].group)
+    }
+
+    /// Selected elements bundled into units that move as one (groups stay together).
+    fn units(&self) -> Vec<(Vec<u64>, Rect)> {
+        let mut units: Vec<(Option<u64>, Vec<u64>, Rect)> = Vec::new();
+        for e in self.doc().elements.iter().filter(|e| self.selected.contains(&e.id)) {
+            let b = e.bounds();
+            match e.group.and_then(|g| units.iter_mut().find(|u| u.0 == Some(g))) {
+                Some(u) => {
+                    u.1.push(e.id);
+                    u.2 = u.2.union(&b);
+                }
+                None => units.push((e.group, vec![e.id], b)),
+            }
+        }
+        units.into_iter().map(|(_, ids, r)| (ids, r)).collect()
+    }
+
+    fn move_units(&mut self, moves: Vec<(Vec<u64>, V2)>) {
+        self.begin();
+        for (ids, d) in moves {
+            for e in self.doc_mut().elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+                e.translate(d);
+            }
+        }
+        self.commit();
+    }
+
+    /// 0 left, 1 centre, 2 right, 3 top, 4 middle, 5 bottom.
+    pub fn align(&mut self, kind: u8) {
+        let units = self.units();
+        if units.len() < 2 {
+            return;
+        }
+        let all = units.iter().map(|u| u.1).reduce(|a, b| a.union(&b)).unwrap();
+        let moves = units
+            .into_iter()
+            .map(|(ids, r)| {
+                let d = match kind {
+                    0 => v2(all.min.x - r.min.x, 0.),
+                    1 => v2(all.center().x - r.center().x, 0.),
+                    2 => v2(all.max.x - r.max.x, 0.),
+                    3 => v2(0., all.min.y - r.min.y),
+                    4 => v2(0., all.center().y - r.center().y),
+                    _ => v2(0., all.max.y - r.max.y),
+                };
+                (ids, d)
+            })
+            .collect();
+        self.move_units(moves);
+    }
+
+    pub fn distribute(&mut self, horizontal: bool) {
+        let mut units = self.units();
+        if units.len() < 3 {
+            return;
+        }
+        let key = |r: &Rect| if horizontal { r.min.x } else { r.min.y };
+        let len = |r: &Rect| if horizontal { r.size().x } else { r.size().y };
+        units.sort_by(|a, b| key(&a.1).total_cmp(&key(&b.1)));
+        let start = key(&units[0].1);
+        let end = units.iter().map(|u| key(&u.1) + len(&u.1)).fold(f32::MIN, f32::max);
+        let total: f32 = units.iter().map(|u| len(&u.1)).sum();
+        let gap = (end - start - total) / (units.len() - 1) as f32;
+        let mut pos = start;
+        let moves = units
+            .into_iter()
+            .map(|(ids, r)| {
+                let d = pos - key(&r);
+                pos += len(&r) + gap;
+                (ids, if horizontal { v2(d, 0.) } else { v2(0., d) })
+            })
+            .collect();
+        self.move_units(moves);
+    }
+
+    /// Edges and centres of other visible elements near the view, for snapping.
+    fn snap_targets(&self, exclude: &HashSet<u64>) -> (Vec<(f32, Rect)>, Vec<(f32, Rect)>) {
+        let v = self.view();
+        let vp = Rect { min: v.to_world(v2(0., 0.)), max: v.to_world(self.viewport) }.inflate(200.0 / v.zoom);
+        let doc = self.doc();
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        for e in &doc.elements {
+            if exclude.contains(&e.id) || matches!(e.shape, Shape::Pencil | Shape::Line | Shape::Arrow) {
+                continue;
+            }
+            if !doc.layer(e.layer).is_none_or(|l| l.visible) {
+                continue;
+            }
+            let b = e.bounds();
+            if !vp.intersects(&b) {
+                continue;
+            }
+            xs.extend([(b.min.x, b), (b.center().x, b), (b.max.x, b)]);
+            ys.extend([(b.min.y, b), (b.center().y, b), (b.max.y, b)]);
+            if xs.len() > 6000 {
+                break;
+            }
+        }
+        (xs, ys)
+    }
+
+    /// How far to shift `r` so one of its edges/centre lines up with a target; also
+    /// returns guide lines to draw. Falls back to the grid on grid paper.
+    fn snap_rect(&self, r: Rect, xs: &[(f32, Rect)], ys: &[(f32, Rect)], point: bool) -> (V2, Vec<(V2, V2)>) {
+        let thr = 7.0 / self.view().zoom;
+        let best = |cands: [f32; 3], targets: &[(f32, Rect)]| {
+            let mut best: Option<(f32, Rect)> = None;
+            for c in cands {
+                for (t, tr) in targets {
+                    let d = t - c;
+                    if d.abs() <= thr && best.is_none_or(|(b, _)| d.abs() < b.abs()) {
+                        best = Some((d, *tr));
+                    }
+                }
+            }
+            best
+        };
+        let cx = if point { [r.min.x; 3] } else { [r.min.x, r.center().x, r.max.x] };
+        let cy = if point { [r.min.y; 3] } else { [r.min.y, r.center().y, r.max.y] };
+        let bx = best(cx, xs);
+        let by = best(cy, ys);
+        let grid = self.doc().paper == Paper::Grid;
+        let g = 20.0;
+        let mut adj = v2(
+            bx.map_or_else(|| if grid { (r.min.x / g).round() * g - r.min.x } else { 0.0 }, |b| b.0),
+            by.map_or_else(|| if grid { (r.min.y / g).round() * g - r.min.y } else { 0.0 }, |b| b.0),
+        );
+        if adj.x.abs() > thr * 3.0 {
+            adj.x = 0.0;
+        }
+        if adj.y.abs() > thr * 3.0 {
+            adj.y = 0.0;
+        }
+        let moved = Rect { min: r.min + adj, max: r.max + adj };
+        let mut guides = Vec::new();
+        if let Some((d, tr)) = bx {
+            let x = cx.iter().map(|c| c + d).find(|x| (x - (tr.min.x)).abs() < 0.01 || (x - tr.center().x).abs() < 0.01 || (x - tr.max.x).abs() < 0.01).unwrap_or(moved.min.x);
+            guides.push((v2(x, moved.min.y.min(tr.min.y)), v2(x, moved.max.y.max(tr.max.y))));
+        }
+        if let Some((d, tr)) = by {
+            let y = cy.iter().map(|c| c + d).find(|y| (y - tr.min.y).abs() < 0.01 || (y - tr.center().y).abs() < 0.01 || (y - tr.max.y).abs() < 0.01).unwrap_or(moved.min.y);
+            guides.push((v2(moved.min.x.min(tr.min.x), y), v2(moved.max.x.max(tr.max.x), y)));
+        }
+        (adj, guides)
+    }
+
+    /// Snaps a single point (shape corners, line ends) to nearby edges.
+    fn snap_point(&mut self, p: V2, exclude: u64, alt: bool) -> V2 {
+        if !self.snap || alt {
+            self.guides.clear();
+            return p;
+        }
+        let ex: HashSet<u64> = [exclude].into_iter().collect();
+        let (xs, ys) = self.snap_targets(&ex);
+        let (adj, guides) = self.snap_rect(Rect { min: p, max: p }, &xs, &ys, true);
+        self.guides = guides;
+        p + adj
     }
 
     pub fn doc(&self) -> &Doc {
@@ -253,13 +1120,13 @@ impl Whiteboard {
     pub fn save_board_file(&mut self, cx: &mut Context<Self>) {
         self.finish_editing();
         let name = format!("{}.board.json", web::file_stem(&self.doc().name));
-        web::download(&name, "application/json", &storage::board_to_file(self.doc()));
+        web::download(&name, "application/json", &storage::board_to_file(self.doc(), &self.files));
         self.show_toast(format!("Saved {name}"), cx);
     }
 
     pub fn backup_all(&mut self, cx: &mut Context<Self>) {
         self.finish_editing();
-        web::download("ex-concept-backup.json", "application/json", &storage::boards_to_file(&self.boards));
+        web::download("ex-concept-backup.json", "application/json", &storage::boards_to_file(&self.boards, &self.files));
         self.show_toast(format!("Backed up {} boards", self.boards.len()), cx);
     }
 
@@ -273,7 +1140,17 @@ impl Whiteboard {
         cx.spawn(async move |this, cx| {
             let Some(text) = picked.await else { return };
             let _ = this.update(cx, |this, cx| match storage::boards_from_file(&text) {
-                Ok(docs) => {
+                Ok((docs, files)) => {
+                    for (id, url) in files {
+                        if !this.files.contains_key(&id) {
+                            let (k, u) = (id.clone(), url.clone());
+                            cx.spawn(async move |_, _| {
+                                storage::save_file(&k, &u).await;
+                            })
+                            .detach();
+                            this.files.insert(id, url);
+                        }
+                    }
                     this.leave_board();
                     let n = docs.len();
                     let first = docs[0].name.clone();
@@ -294,7 +1171,7 @@ impl Whiteboard {
         self.finish_editing();
         let only = (!self.selected.is_empty()).then(|| self.selected.clone());
         let mut metrics = crate::ui::WindowMeasure(window);
-        let Some(ex) = crate::svg::export(self.doc(), only.as_deref(), &self.math, &mut metrics) else {
+        let Some(ex) = crate::svg::export(self.doc(), only.as_deref(), &self.math, &self.files, &mut metrics) else {
             self.show_toast("Nothing to export — the board is empty", cx);
             return;
         };
@@ -359,6 +1236,8 @@ impl Whiteboard {
             d.undo.remove(0);
         }
         d.redo.clear();
+        let uid = d.uid.clone();
+        self.edited.insert(uid);
         self.dirty = true;
     }
 
@@ -403,6 +1282,12 @@ impl Whiteboard {
 
     pub fn set_tool(&mut self, tool: Tool) {
         self.finish_editing();
+        if tool == Tool::Image {
+            // Opens the system picker; chosen images arrive through the inbox.
+            web::pick_image_files();
+            self.tool = Tool::Select;
+            return;
+        }
         self.tool = tool;
         if tool != Tool::Select {
             self.selected.clear();
@@ -498,12 +1383,23 @@ impl Whiteboard {
         self.begin();
         self.selected.clear();
         let mut map = HashMap::new();
+        let mut groups: HashMap<u64, u64> = HashMap::new();
         for el in &source {
             let id = self.add(el.shape, el.points.clone(), el.style);
             map.insert(el.id, id);
+            let group = el.group.map(|g| {
+                *groups.entry(g).or_insert_with(|| {
+                    let d = &mut self.boards[self.active];
+                    d.next_id += 1;
+                    d.next_id - 1
+                })
+            });
             let new = self.get_mut(id).unwrap();
             new.text = el.text.clone();
             new.table = el.table.clone();
+            new.file = el.file.clone();
+            new.pressures = el.pressures.clone();
+            new.group = group;
             new.translate(offset);
             self.selected.push(id);
         }
@@ -535,7 +1431,11 @@ impl Whiteboard {
         self.commit();
     }
 
-    pub fn clear(&mut self) {
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.doc().elements.is_empty() || self.preview.is_some() {
+            return;
+        }
+        self.record_version(self.active, Some("Before clear".into()), cx);
         self.begin();
         self.doc_mut().elements.clear();
         self.selected.clear();
@@ -679,6 +1579,11 @@ impl Whiteboard {
     // ---- boards ------------------------------------------------------------------------
 
     pub fn leave_board(&mut self) {
+        self.end_preview();
+        self.stop_presenting();
+        self.menu = None;
+        self.history.clear();
+        self.history_uid.clear();
         self.finish_editing();
         self.selected.clear();
         self.drag = Drag::None;
@@ -694,15 +1599,7 @@ impl Whiteboard {
         }
     }
 
-    pub fn new_board(&mut self) {
-        self.leave_board();
-        let n = self.boards.len() + 1;
-        self.boards.push(Doc::new(format!("Board {n}")));
-        self.active = self.boards.len() - 1;
-        self.save();
-    }
-
-    pub fn close_board(&mut self, i: usize) {
+    pub fn close_board(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.boards.len() < 2 {
             return;
         }
@@ -711,11 +1608,13 @@ impl Whiteboard {
             return;
         }
         self.leave_board();
-        self.boards.remove(i);
+        let removed = self.boards.remove(i);
         if self.active >= i && self.active > 0 {
             self.active -= 1;
         }
         self.save();
+        let uid = removed.uid;
+        cx.spawn(async move |_, _| storage::delete_history(&uid).await).detach();
     }
 
     pub fn perf_board(&mut self) {
@@ -776,6 +1675,14 @@ impl Whiteboard {
     fn hit_test(&self, p: V2) -> Option<u64> {
         let tol = 6.0 / self.view().zoom;
         let doc = self.doc();
+        // Frame titles sit outside the frame and win over anything drawn across them.
+        if let Some(f) = doc
+            .elements
+            .iter()
+            .find(|e| e.shape == Shape::Frame && doc.is_editable(e) && e.frame_label_rect().contains(p))
+        {
+            return Some(f.id);
+        }
         doc.paint_order()
             .into_iter()
             .rev()
@@ -845,6 +1752,14 @@ impl Whiteboard {
                 let blank = el.text.is_blank();
                 let shape = el.shape;
                 let content = el.text.to_string();
+                if shape == Shape::Frame {
+                    if blank {
+                        self.get_mut(id).unwrap().text = RichText::from("Frame");
+                    }
+                    self.push_undo(ed.snapshot.unwrap());
+                    self.dirty = true;
+                    return;
+                }
                 if blank {
                     self.doc_mut().elements.retain(|e| e.id != id);
                     self.selected.retain(|s| *s != id);
@@ -992,6 +1907,7 @@ impl Whiteboard {
                 Some(match el.shape {
                     Shape::Code => (el.points[0] + v2(CODE_PAD, CODE_PAD), MONO_FONT, el.style.font_size),
                     Shape::Math => (el.math_editor_rect().min + v2(12., 8.), MONO_FONT, MATH_SRC_FS),
+                    Shape::Frame => (el.frame_label_rect().min + v2(2., 0.), UI_FONT, FRAME_LABEL_FS),
                     _ => (el.points[0], HAND_FONT, el.style.font_size),
                 })
             }
@@ -1029,6 +1945,9 @@ impl Whiteboard {
     fn inside_edit(&self, w: V2) -> bool {
         match self.editing.as_ref().map(|e| e.target) {
             Some(Target::Text(id)) => self.get(id).is_some_and(|e| {
+                if e.shape == Shape::Frame {
+                    return e.frame_label_rect().inflate(4.0).contains(w);
+                }
                 e.bounds().inflate(4.0).contains(w) || (e.shape == Shape::Math && e.math_editor_rect().contains(w))
             }),
             Some(Target::Cell(id, r, c)) => self.get(id).is_some_and(|e| {
@@ -1104,9 +2023,25 @@ impl Whiteboard {
     pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.confirm_close = None;
+        self.menu = None;
         let s = pv(ev.position);
         let w = self.view().to_world(s);
         self.cursor = s;
+
+        if let Some(p) = &self.present {
+            if ev.button == MouseButton::Left {
+                let back = s.x < self.viewport.x * 0.25;
+                let i = p.index as isize + if back { -1 } else { 1 };
+                self.go_to_slide(i, true, cx);
+            }
+            return;
+        }
+        if self.preview.is_some() {
+            // Read-only while previewing a version: only panning.
+            self.drag = Drag::Panning { last: s };
+            cx.notify();
+            return;
+        }
 
         if ev.button == MouseButton::Left && self.inside_edit(w) {
             if let Some(c) = self.caret_at_point(w, window) {
@@ -1177,10 +2112,24 @@ impl Whiteboard {
                 } else {
                     style.opacity = 1.0;
                 }
+                let snapped = if shape == Shape::Pencil { w } else { self.snap_point(w, 0, ev.modifiers.alt) };
+                let pts = pts.into_iter().map(|_| snapped).collect();
+                if shape == Shape::Frame {
+                    style.fill = None;
+                }
                 let id = self.add(shape, pts, style);
                 if shape.is_linear() {
                     let b = self.bind_target(w, id);
                     self.get_mut(id).unwrap().start_bind = b;
+                }
+                if shape == Shape::Frame {
+                    let n = self.doc().elements.iter().filter(|e| e.shape == Shape::Frame).count();
+                    self.get_mut(id).unwrap().text = RichText::from(format!("Frame {n}").as_str());
+                }
+                if tool == Tool::Pencil {
+                    if let Some(p) = web::pen_pressure() {
+                        self.get_mut(id).unwrap().pressures = vec![p];
+                    }
                 }
                 self.selected = vec![id];
                 self.drag = Drag::Creating { id };
@@ -1225,6 +2174,10 @@ impl Whiteboard {
                         }
                         return;
                     }
+                    Shape::Frame => {
+                        self.start_editing(Target::Text(id), false);
+                        return;
+                    }
                     s if s.is_box() => {
                         self.start_text(el.bounds().center() - v2(el.style.font_size, 0.), false);
                         return;
@@ -1232,14 +2185,24 @@ impl Whiteboard {
                     _ => {}
                 }
             }
+            let group = el.group;
+            let members: Vec<u64> = match group {
+                Some(g) => self.doc().elements.iter().filter(|e| e.group == Some(g)).map(|e| e.id).collect(),
+                None => vec![id],
+            };
             if ev.modifiers.shift {
-                if let Some(i) = self.selected.iter().position(|s| *s == id) {
-                    self.selected.remove(i);
+                if self.selected.contains(&id) {
+                    self.selected.retain(|s| !members.contains(s));
                 } else {
-                    self.selected.push(id);
+                    for m in members {
+                        if !self.selected.contains(&m) {
+                            self.selected.push(m);
+                        }
+                    }
                 }
             } else if !self.selected.contains(&id) {
-                self.selected = vec![id];
+                self.selected = members;
+                self.expand_groups();
             }
             if self.selected.contains(&id) {
                 let sel = self.selected.clone();
@@ -1260,25 +2223,42 @@ impl Whiteboard {
                     .filter(|e| sel.contains(&e.id) && e.shape.is_box())
                     .map(|e| e.bounds())
                     .collect();
+                // Everything inside a moved frame travels with it.
+                let frames: Vec<Rect> = doc
+                    .elements
+                    .iter()
+                    .filter(|e| sel.contains(&e.id) && e.shape == Shape::Frame)
+                    .map(|e| e.bounds())
+                    .collect();
                 let mut moving = sel.clone();
                 for e in &doc.elements {
-                    if e.shape == Shape::Text
-                        && !moving.contains(&e.id)
-                        && doc.is_editable(e)
-                        && boxes.iter().any(|b| b.contains_rect(&e.bounds()))
-                    {
+                    if moving.contains(&e.id) || !doc.is_editable(e) {
+                        continue;
+                    }
+                    let b = e.bounds();
+                    let in_box = e.shape == Shape::Text && boxes.iter().any(|r| r.contains_rect(&b));
+                    let in_frame = frames.iter().any(|r| r.contains_rect(&b));
+                    if in_box || in_frame {
                         moving.push(e.id);
                     }
                 }
-                let originals = self
+                let originals: Vec<(u64, Vec<V2>)> = self
                     .doc()
                     .elements
                     .iter()
                     .filter(|e| moving.contains(&e.id))
                     .map(|e| (e.id, e.points.clone()))
                     .collect();
+                let bounds = self
+                    .doc()
+                    .elements
+                    .iter()
+                    .filter(|e| sel.contains(&e.id))
+                    .map(|e| e.bounds())
+                    .reduce(|a, b| a.union(&b))
+                    .unwrap_or(Rect { min: w, max: w });
                 self.begin();
-                self.drag = Drag::Moving { start: w, originals };
+                self.drag = Drag::Moving { start: w, originals, bounds };
             }
         } else if ev.click_count >= 2 && !was_editing {
             self.start_text(w, false);
@@ -1309,16 +2289,19 @@ impl Whiteboard {
             if partial && el.shape == Shape::Pencil {
                 // Resample so sparse strokes can be cut precisely, then cut where the eraser touches.
                 let step = tol * 0.5;
-                let mut dense = vec![el.points[0]];
-                for w2 in el.points.windows(2) {
+                let has_p = !el.pressures.is_empty();
+                let pr = |i: usize| el.pressures.get(i).copied().unwrap_or(0.5);
+                let mut dense = vec![(el.points[0], pr(0))];
+                for (k, w2) in el.points.windows(2).enumerate() {
                     let n = ((w2[1] - w2[0]).len() / step).ceil().max(1.0) as usize;
                     for i in 1..=n {
-                        dense.push(w2[0].lerp(w2[1], i as f32 / n as f32));
+                        let t = i as f32 / n as f32;
+                        dense.push((w2[0].lerp(w2[1], t), pr(k) + (pr(k + 1) - pr(k)) * t));
                     }
                 }
-                let mut runs: Vec<Vec<V2>> = vec![Vec::new()];
+                let mut runs: Vec<Vec<(V2, f32)>> = vec![Vec::new()];
                 for p in &dense {
-                    if (*p - w).len() <= tol {
+                    if (p.0 - w).len() <= tol {
                         if !runs.last().unwrap().is_empty() {
                             runs.push(Vec::new());
                         }
@@ -1330,7 +2313,8 @@ impl Whiteboard {
                 remove.push(id);
                 for r in runs {
                     let mut e = el.clone();
-                    e.points = r;
+                    e.points = r.iter().map(|p| p.0).collect();
+                    e.pressures = if has_p { r.iter().map(|p| p.1).collect() } else { Vec::new() };
                     new_strokes.push(e);
                 }
                 changed = true;
@@ -1356,6 +2340,7 @@ impl Whiteboard {
         let w = self.view().to_world(s);
         let zoom = self.view().zoom;
         let shift = ev.modifiers.shift;
+        let alt = ev.modifiers.alt;
         match &mut self.drag {
             Drag::None => return,
             Drag::TextSelect => {
@@ -1365,18 +2350,24 @@ impl Whiteboard {
             }
             Drag::Creating { id } => {
                 let id = *id;
-                let target = if self.get(id).is_some_and(|e| e.shape.is_linear()) {
+                let Some(shape) = self.get(id).map(|e| e.shape) else { return };
+                let target = if shape.is_linear() {
                     self.bind_target(w, id).filter(|t| Some(*t) != self.get(id).unwrap().start_bind)
                 } else {
                     None
                 };
                 self.bind_hover = target;
-                let Some(el) = self.get_mut(id) else { return };
-                let p0 = el.points[0];
-                match el.shape {
+                let p0 = self.get(id).unwrap().points[0];
+                match shape {
                     Shape::Pencil => {
+                        let pressure = web::pen_pressure();
+                        let el = self.get_mut(id).unwrap();
                         if (*el.points.last().unwrap() - w).len() > 1.0 / zoom {
                             el.points.push(w);
+                            if !el.pressures.is_empty() {
+                                let last = *el.pressures.last().unwrap();
+                                el.pressures.push(pressure.unwrap_or(last));
+                            }
                         }
                     }
                     Shape::Line | Shape::Arrow => {
@@ -1386,8 +2377,10 @@ impl Whiteboard {
                             let step = std::f32::consts::PI / 12.0;
                             let a = (d.y.atan2(d.x) / step).round() * step;
                             p = p0 + v2(a.cos(), a.sin()) * d.len();
+                        } else if target.is_none() {
+                            p = self.snap_point(p, id, alt);
                         }
-                        el.points[1] = p;
+                        self.get_mut(id).unwrap().points[1] = p;
                     }
                     _ => {
                         let mut p = w;
@@ -1395,8 +2388,10 @@ impl Whiteboard {
                             let d = w - p0;
                             let m = d.x.abs().max(d.y.abs());
                             p = p0 + v2(m.copysign(d.x), m.copysign(d.y));
+                        } else {
+                            p = self.snap_point(p, id, alt);
                         }
-                        el.points[1] = p;
+                        self.get_mut(id).unwrap().points[1] = p;
                     }
                 }
                 let el = self.get_mut(id).unwrap();
@@ -1405,15 +2400,23 @@ impl Whiteboard {
                     self.update_bindings();
                 }
             }
-            Drag::Moving { start, originals } => {
-                let d = w - *start;
-                let moves: Vec<(u64, Vec<V2>)> = originals
-                    .iter()
-                    .map(|(id, pts)| (*id, pts.iter().map(|p| *p + d).collect()))
-                    .collect();
-                for (id, pts) in moves {
+            Drag::Moving { start, originals, bounds } => {
+                let mut d = w - *start;
+                let bounds = *bounds;
+                let originals = originals.clone();
+                if self.snap && !alt {
+                    let ex: HashSet<u64> = originals.iter().map(|o| o.0).collect();
+                    let (xs, ys) = self.snap_targets(&ex);
+                    let r = Rect { min: bounds.min + d, max: bounds.max + d };
+                    let (adj, guides) = self.snap_rect(r, &xs, &ys, false);
+                    d = d + adj;
+                    self.guides = guides;
+                } else {
+                    self.guides.clear();
+                }
+                for (id, pts) in originals {
                     if let Some(el) = self.get_mut(id) {
-                        el.points = pts;
+                        el.points = pts.iter().map(|p| *p + d).collect();
                     }
                 }
                 self.update_bindings();
@@ -1424,6 +2427,17 @@ impl Whiteboard {
                 let opp = from.corners()[(c + 2) % 4];
                 let left = c == 0 || c == 3;
                 let top = c == 0 || c == 1;
+                let mut w = w;
+                if !original.shape.is_block() || original.shape == Shape::Image {
+                    w = self.snap_point(w, id, alt);
+                }
+                if original.shape == Shape::Image && !shift {
+                    // Images keep their proportions unless Shift is held.
+                    let ratio = from.size().x / from.size().y.max(1e-3);
+                    let d = w - opp;
+                    let sx = d.x.abs().max(d.y.abs() * ratio);
+                    w = opp + v2(sx.copysign(if left { -1.0 } else { 1.0 }), (sx / ratio).copysign(if top { -1.0 } else { 1.0 }));
+                }
                 let Some(el) = self.get_mut(id) else { return };
                 match el.shape {
                     Shape::Text | Shape::Code | Shape::Math => {
@@ -1464,6 +2478,7 @@ impl Whiteboard {
                     .filter(|e| doc.is_editable(e) && r.contains_rect(&e.bounds()))
                     .map(|e| e.id)
                     .collect();
+                self.expand_groups();
             }
             Drag::Panning { last } => {
                 let d = (s - *last) * (1.0 / zoom);
@@ -1483,6 +2498,7 @@ impl Whiteboard {
 
     pub fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
         self.bind_hover = None;
+        self.guides.clear();
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::None => return,
             Drag::TextSelect | Drag::Marquee { .. } => {}
@@ -1507,6 +2523,7 @@ impl Whiteboard {
                 }
             }
             Drag::Moving { originals, .. } => {
+                let originals = originals.clone();
                 let changed = originals
                     .iter()
                     .any(|(id, pts)| self.get(*id).is_some_and(|e| e.points != *pts));
@@ -1542,6 +2559,40 @@ impl Whiteboard {
         let m = k.modifiers;
         let cmd = m.platform || m.control;
         let key = k.key.as_str();
+
+        if let Some(p) = &self.present {
+            let i = p.index as isize;
+            let last = p.frames.len() as isize - 1;
+            match key {
+                "escape" => self.stop_presenting(),
+                "right" | "down" | "space" | "pagedown" | "enter" => self.go_to_slide(i + 1, true, cx),
+                "left" | "up" | "pageup" | "backspace" => self.go_to_slide(i - 1, true, cx),
+                "home" => self.go_to_slide(0, true, cx),
+                "end" => self.go_to_slide(last, true, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.preview.is_some() {
+            match key {
+                "escape" => self.end_preview(),
+                "0" if cmd => self.reset_zoom(),
+                "=" | "+" if cmd => self.zoom_center(1.2),
+                "-" if cmd => self.zoom_center(1.0 / 1.2),
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if key == "escape" && self.menu.is_some() {
+            self.menu = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
 
         if let Some(ed) = &self.editing {
             let target = ed.target;
@@ -1640,6 +2691,10 @@ impl Whiteboard {
                         .is_some_and(|e| e.text.marks.first().is_some_and(|m| m.bold));
                     self.apply_mark(|mk| mk.bold = bold);
                 }
+                "g" if m.shift => self.ungroup_selected(),
+                "g" => self.group_selected(),
+                "enter" if m.shift => self.start_presenting(cx),
+                "'" => self.snap = !self.snap,
                 "s" if m.shift => self.backup_all(cx),
                 "s" => self.save_board_file(cx),
                 "o" => self.open_board_file(cx),
@@ -1660,6 +2715,8 @@ impl Whiteboard {
             d => Tool::ALL.get(d).copied(),
         });
         match key {
+            "d" if m.alt && m.shift => self.set_dark(!self.dark),
+            "f5" => self.start_presenting(cx),
             "space" => self.space_down = true,
             "delete" | "backspace" => self.delete_selected(),
             "escape" => {
@@ -1776,6 +2833,12 @@ impl EntityInputHandler for Whiteboard {
     }
 
     fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.is_some() || self.present.is_some() {
+            return;
+        }
+        if self.editing.is_none() && self.paste_images(&item, cx) {
+            return;
+        }
         let Some(text) = item.text() else { return };
         if self.editing.is_some() {
             let is_name = matches!(self.editing.as_ref().unwrap().target, Target::BoardName(_) | Target::LayerName(_));

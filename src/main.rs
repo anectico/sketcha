@@ -9,7 +9,9 @@ mod rough;
 mod scene;
 mod storage;
 mod svg;
+mod templates;
 mod text;
+mod theme;
 mod ui;
 mod web;
 

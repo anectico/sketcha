@@ -297,7 +297,13 @@ fn calligraphic(c: char) -> char {
 struct Parser {
     s: Vec<char>,
     i: usize,
+    depth: u32,
 }
+
+/// Nesting limit: deeper input is shown as an error instead of overflowing the stack.
+const MAX_DEPTH: u32 = 40;
+/// Longest formula source that gets typeset.
+pub const MAX_SRC: usize = 4000;
 
 impl Parser {
     fn peek(&self) -> Option<char> {
@@ -387,6 +393,17 @@ impl Parser {
     }
 
     fn parse_row(&mut self, stop_at_bracket: bool) -> Vec<Node> {
+        if self.depth >= MAX_DEPTH {
+            self.i = self.s.len();
+            return vec![Node::Sym { text: "…".into(), font: MFont::Upright, class: Class::Ord, error: true }];
+        }
+        self.depth += 1;
+        let out = self.parse_row_inner(stop_at_bracket);
+        self.depth -= 1;
+        out
+    }
+
+    fn parse_row_inner(&mut self, stop_at_bracket: bool) -> Vec<Node> {
         let mut out = Vec::new();
         loop {
             self.skip_ws();
@@ -444,6 +461,18 @@ impl Parser {
 
     fn parse_arg(&mut self) -> Node {
         self.skip_ws();
+        if self.depth >= MAX_DEPTH {
+            // Too deep: swallow the rest so the caller unwinds quickly.
+            self.i = self.s.len();
+            return Node::Sym { text: "…".into(), font: MFont::Upright, class: Class::Ord, error: true };
+        }
+        self.depth += 1;
+        let n = self.parse_arg_inner();
+        self.depth -= 1;
+        n
+    }
+
+    fn parse_arg_inner(&mut self) -> Node {
         match self.peek() {
             Some('{') => {
                 self.i += 1;
@@ -1083,7 +1112,7 @@ fn delimiter_path(d: &str, x: f32, w: f32, top: f32, bot: f32, mid: f32, is_left
 
 /// Typesets LaTeX `src` at font size `size` (display style).
 pub fn typeset(src: &str, size: f32, m: &mut dyn Measure) -> MathLayout {
-    let mut p = Parser { s: src.chars().collect(), i: 0 };
+    let mut p = Parser { s: src.chars().take(MAX_SRC).collect(), i: 0, depth: 0 };
     let mut nodes = Vec::new();
     while p.i < p.s.len() {
         nodes.extend(p.parse_row(false));

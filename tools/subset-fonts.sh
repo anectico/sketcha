@@ -10,7 +10,7 @@ sub() { "$PYFTSUBSET" "original/$1" --unicodes="$2" --layout-features='*' --outp
 sub IBMPlexSans.ttf "$TEXT"
 sub Kalam-Regular.ttf "$TEXT"
 sub Kalam-Bold.ttf "$TEXT"
-sub JetBrainsMono.ttf "$TEXT,U+2500-257F"
+sub JetBrainsMono.ttf "$TEXT,U+2318,U+2325,U+21E7,U+25B6,U+25BE,U+2500-257F"
 sub STIXTwoText.ttf "$MATH"
 sub STIXTwoText-Italic.ttf "$MATH"
 sub NotoSansMath.ttf "$MATH"

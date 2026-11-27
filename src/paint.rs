@@ -3,13 +3,15 @@
 use crate::app::{ACCENT, View};
 use crate::math::{MFont, MathLayout};
 use crate::rough::{Drawable, Seg};
-use crate::scene::{FillStyle, Paper, Rect, Tool, V2, v2};
+use crate::scene::{Element, FillStyle, Paper, Rect, Shape, Tool, V2, v2};
 use crate::text::CODE_BG;
+use crate::theme;
 use gpui::{
-    App, BorderStyle, Bounds, Font, FontStyle, FontWeight, Hsla, LineCap, LineJoin, PathBuilder,
-    PathStyle, Pixels, Point, SharedString, StrokeOptions, TextAlign, TextRun, Window, canvas, font,
-    point, prelude::*, px, quad, rgb, size,
+    App, BorderStyle, Bounds, Corners, FillOptions, FillRule, Font, FontStyle, FontWeight, Hsla, LineCap,
+    LineJoin, PathBuilder, PathStyle, Pixels, Point, RenderImage, SharedString, StrokeOptions, TextAlign,
+    TextRun, Window, canvas, font, point, prelude::*, px, quad, rgb, size,
 };
+use std::sync::Arc;
 
 pub const MATH_FONT: &str = "STIX Two Text";
 pub const SYMBOL_FONT: &str = "Noto Sans Math";
@@ -53,6 +55,11 @@ pub fn color_a(c: u32, a: f32) -> Hsla {
     h
 }
 
+/// Canvas ink colour (theme-mapped).
+fn ink(c: u32, a: f32) -> Hsla {
+    color_a(theme::canvas(c), a)
+}
+
 fn spx(view: &View, p: V2) -> Point<Pixels> {
     let s = view.to_screen(p);
     point(px(s.x), px(s.y))
@@ -62,11 +69,18 @@ fn rect_bounds(a: V2, b: V2) -> Bounds<Pixels> {
     Bounds { origin: point(px(a.x), px(a.y)), size: size(px(b.x - a.x), px(b.y - a.y)) }
 }
 
+pub struct ImagePaint {
+    pub rect: Rect,
+    pub data: Option<Arc<RenderImage>>,
+}
+
 pub struct PaintItem {
     pub drawable: Rc<Drawable>,
     pub alpha: f32,
     pub code_box: Option<Rect>,
     pub math: Option<MathPaint>,
+    pub image: Option<ImagePaint>,
+    pub no_stroke: bool,
 }
 
 pub struct Frame {
@@ -79,6 +93,10 @@ pub struct Frame {
     pub marquee: Option<Rect>,
     pub bind_hover: Option<Rect>,
     pub edit_cell: Option<Rect>,
+    /// Snapping guide lines (world space).
+    pub guides: Vec<(V2, V2)>,
+    /// Presentation: everything outside this rect is covered.
+    pub mask: Option<Rect>,
 }
 
 pub fn stroke_options(width: f32) -> PathStyle {
@@ -109,14 +127,14 @@ fn paint_segs(segs: &[Seg], view: &View, width: f32, c: Hsla, window: &mut Windo
 
 fn paint_math(m: &MathPaint, alpha: f32, view: &View, window: &mut Window, cx: &mut App) {
     let z = view.zoom;
-    let c = color_a(m.color, alpha);
+    let c = ink(m.color, alpha);
     for g in &m.layout.glyphs {
         let size = g.size * z;
         if size < 1.5 {
             continue;
         }
         let f = math_font(g.font);
-        let col = if g.error { color_a(0xe03131, alpha) } else { c };
+        let col = if g.error { ink(0xe03131, alpha) } else { c };
         let ts = window.text_system().clone();
         let fid = ts.resolve_font(&f);
         let asc = ts.ascent(fid, px(size));
@@ -167,13 +185,87 @@ fn paint_item(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) 
         let pts: Vec<_> = poly.iter().map(|p| spx(view, *p)).collect();
         b.add_polygon(&pts, true);
         if let Ok(path) = b.build() {
-            window.paint_path(path, color_a(*fill, a));
+            window.paint_path(path, ink(*fill, a));
         }
     }
-    paint_segs(&d.hachure, view, d.hachure_width * view.zoom, color_a(d.hachure_color, a), window);
-    paint_segs(&d.stroke, view, d.stroke_width * view.zoom, color_a(d.stroke_color, a), window);
+    for (poly, fill) in &d.ribbons {
+        let mut b = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
+        let pts: Vec<_> = poly.iter().map(|p| spx(view, *p)).collect();
+        b.add_polygon(&pts, true);
+        if let Ok(path) = b.build() {
+            window.paint_path(path, ink(*fill, a));
+        }
+    }
+    paint_segs(&d.hachure, view, d.hachure_width * view.zoom, ink(d.hachure_color, a), window);
+    if !item.no_stroke {
+        paint_segs(&d.stroke, view, d.stroke_width * view.zoom, ink(d.stroke_color, a), window);
+    }
+    if let Some(img) = &item.image {
+        let (p, q) = (view.to_screen(img.rect.min), view.to_screen(img.rect.max));
+        let b = rect_bounds(p, q);
+        match &img.data {
+            Some(data) => {
+                let _ = window.paint_image(b, b, Corners::default(), data.clone(), 0, false);
+                if a < 1.0 {
+                    // Approximate opacity by veiling the image with the background.
+                    window.paint_quad(gpui::fill(b, color_a(theme::bg(), 1.0 - a)));
+                }
+            }
+            None => {
+                window.paint_quad(quad(b, px(4.), ink(0xf1f3f5, a), px(1.), ink(0xced4da, a), BorderStyle::Solid));
+                let c = b.center();
+                let r = (f32::from(b.size.width).min(f32::from(b.size.height)) * 0.15).clamp(4.0, 28.0);
+                window.paint_quad(gpui::fill(
+                    Bounds { origin: point(c.x - px(r), c.y - px(r)), size: size(px(r * 2.0), px(r * 2.0)) },
+                    ink(0xdee2e6, a),
+                ));
+            }
+        }
+    }
     if let Some(m) = &item.math {
         paint_math(m, a, view, window, cx);
+    }
+}
+
+/// Paints elements fitted into `b` (library thumbnails). Text shows as plain glyphs.
+pub fn paint_thumbnail(els: &[Element], b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let Some(bb) = els.iter().map(|e| e.bounds().inflate(e.style.width)).reduce(|a, c| a.union(&c)) else { return };
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let sz = bb.size();
+    let zoom = (w / sz.x.max(1.0)).min(h / sz.y.max(1.0)).min(1.5);
+    let origin = v2(f32::from(b.origin.x), f32::from(b.origin.y)) + (v2(w, h) - sz * zoom) * 0.5;
+    let view = View { pan: origin * (1.0 / zoom) - bb.min, zoom };
+    for el in els {
+        let d = Rc::new(crate::rough::generate(el));
+        let item = PaintItem {
+            drawable: d,
+            alpha: el.style.opacity,
+            code_box: (el.shape == Shape::Code).then(|| el.bounds()),
+            math: None,
+            image: (el.shape == Shape::Image).then(|| ImagePaint { rect: el.bounds(), data: None }),
+            no_stroke: false,
+        };
+        paint_item(&item, &view, window, cx);
+        if matches!(el.shape, Shape::Text | Shape::Code) {
+            let fs = el.style.font_size * zoom;
+            if fs < 3.0 {
+                continue;
+            }
+            let (family, base, o) = if el.shape == Shape::Code {
+                (crate::app::MONO_FONT, crate::text::CODE_FG, el.points[0] + v2(crate::scene::CODE_PAD, crate::scene::CODE_PAD))
+            } else {
+                (crate::app::HAND_FONT, theme::canvas(el.style.stroke), el.points[0])
+            };
+            for (i, line) in el.text.to_string().split('\n').enumerate() {
+                if line.is_empty() {
+                    continue;
+                }
+                let run = text_run(line.len(), font(family), color(base));
+                let shaped = window.text_system().shape_line(SharedString::from(line.to_string()), px(fs), &[run], None);
+                let p = view.to_screen(o + v2(0., i as f32 * el.style.font_size * crate::scene::TEXT_LINE_HEIGHT));
+                let _ = shaped.paint(point(px(p.x), px(p.y)), px(fs * crate::scene::TEXT_LINE_HEIGHT), TextAlign::Left, None, window, cx);
+            }
+        }
     }
 }
 
@@ -191,7 +283,7 @@ fn paint_handle(center: V2, window: &mut Window) {
     window.paint_quad(quad(
         rect_bounds(center - v2(s / 2., s / 2.), center + v2(s / 2., s / 2.)),
         px(2.),
-        gpui::white(),
+        color(theme::ui(0xffffff)),
         px(1.),
         color(ACCENT),
         BorderStyle::Solid,
@@ -226,7 +318,7 @@ fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
             let x0 = (tl.x / step).floor() * step;
             let y0 = (tl.y / step).floor() * step;
             if paper == Paper::Dots {
-                let dot = color(0xcfd0da);
+                let dot = color(theme::canvas(0xcfd0da));
                 let mut y = y0;
                 while y < br.y {
                     let mut x = x0;
@@ -253,8 +345,8 @@ fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
                     if ((y / step).round() as i64).rem_euclid(5) == 0 { major.push(l) } else { minor.push(l) }
                     y += step;
                 }
-                paint_lines(&minor, color(0xeef0f5), window);
-                paint_lines(&major, color(0xdde1ea), window);
+                paint_lines(&minor, color(theme::canvas(0xeef0f5)), window);
+                paint_lines(&major, color(theme::canvas(0xdde1ea)), window);
             }
         }
         Paper::Ruled => {
@@ -269,10 +361,10 @@ fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
                 lines.push((v2(0., sy), v2(w, sy)));
                 y += step;
             }
-            paint_lines(&lines, color(0xc9dcf5), window);
+            paint_lines(&lines, color(theme::canvas(0xc9dcf5)), window);
             let mx = view.to_screen(v2(-48., 0.)).x;
             if mx > 0.0 && mx < w {
-                paint_lines(&[(v2(mx, 0.), v2(mx, h))], color(0xf3b0b0), window);
+                paint_lines(&[(v2(mx, 0.), v2(mx, h))], color(theme::canvas(0xf3b0b0)), window);
             }
         }
         Paper::Isometric => {
@@ -304,7 +396,7 @@ fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
                     c += l;
                 }
             }
-            paint_lines(&lines, color(0xe3e6ee), window);
+            paint_lines(&lines, color(theme::canvas(0xe3e6ee)), window);
         }
     }
 }
@@ -316,6 +408,28 @@ pub fn paint_scene(f: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &
 
     for item in &f.items {
         paint_item(item, view, window, cx);
+    }
+
+    if let Some(m) = f.mask {
+        // Cover everything outside the presented frame.
+        let (a, b) = (view.to_screen(m.min), view.to_screen(m.max));
+        let c = color(theme::bg());
+        for r in [
+            rect_bounds(v2(0., 0.), v2(w, a.y.max(0.))),
+            rect_bounds(v2(0., b.y.min(h)), v2(w, h)),
+            rect_bounds(v2(0., a.y), v2(a.x.max(0.), b.y)),
+            rect_bounds(v2(b.x.min(w), a.y), v2(w, b.y)),
+        ] {
+            if f32::from(r.size.width) > 0.0 && f32::from(r.size.height) > 0.0 {
+                window.paint_quad(gpui::fill(r, c));
+            }
+        }
+        return;
+    }
+
+    if !f.guides.is_empty() {
+        let lines: Vec<(V2, V2)> = f.guides.iter().map(|(a, b)| (view.to_screen(*a), view.to_screen(*b))).collect();
+        paint_lines(&lines, color(0xf03e9a), window);
     }
 
     let accent = color(ACCENT);
@@ -364,6 +478,15 @@ pub enum Icon {
     Sharp,
     Round,
     Arrowhead(f32),
+    Moon,
+    Sun,
+    Play,
+    Clock,
+    Books,
+    Menu,
+    Align(u8),
+    Distribute(bool),
+    Snap(bool),
 }
 
 fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
@@ -434,6 +557,17 @@ fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
                 poly(&mut path, &[(3., 14.5), (21., 14.5)], false);
                 poly(&mut path, &[(9.5, 5.), (9.5, 19.)], false);
                 poly(&mut path, &[(15., 5.), (15., 19.)], false);
+            }
+            Tool::Image => {
+                poly(&mut path, &[(3., 5.), (21., 5.), (21., 19.), (3., 19.)], true);
+                poly(&mut path, &[(3., 17.), (9., 11.), (13., 15.), (16., 12.), (21., 17.)], false);
+                circle(&mut path, 15.5, 9., 1.6);
+            }
+            Tool::Frame => {
+                poly(&mut path, &[(7., 3.), (7., 21.)], false);
+                poly(&mut path, &[(17., 3.), (17., 21.)], false);
+                poly(&mut path, &[(3., 7.), (21., 7.)], false);
+                poly(&mut path, &[(3., 17.), (21., 17.)], false);
             }
             Tool::Eraser => {
                 poly(&mut path, &[(4., 15.), (13., 6.), (19.5, 12.5), (11., 21.), (8., 21.)], true);
@@ -526,6 +660,79 @@ fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
             path.curve_to(p(12., 5.), p(5., 5.));
             path.line_to(p(19., 5.));
         }
+        Icon::Moon => {
+            path.move_to(p(15., 4.));
+            path.arc_to(point(px(8. * s), px(8. * s)), px(0.), true, false, p(20., 15.));
+            path.arc_to(point(px(6.5 * s), px(6.5 * s)), px(0.), false, true, p(15., 4.));
+        }
+        Icon::Sun => {
+            circle(&mut path, 12., 12., 4.);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let (c, sn) = (a.cos(), a.sin());
+                poly(&mut path, &[(12. + c * 7., 12. + sn * 7.), (12. + c * 9.5, 12. + sn * 9.5)], false);
+            }
+        }
+        Icon::Play => {
+            poly(&mut path, &[(8., 5.), (19., 12.), (8., 19.)], true);
+            fill = Some(vec![p(8., 5.), p(19., 12.), p(8., 19.)]);
+        }
+        Icon::Clock => {
+            circle(&mut path, 12., 12., 8.5);
+            poly(&mut path, &[(12., 7.), (12., 12.), (15.5, 14.)], false);
+        }
+        Icon::Books => {
+            poly(&mut path, &[(4., 4.), (8., 4.), (8., 20.), (4., 20.)], true);
+            poly(&mut path, &[(9.5, 6.), (13.5, 6.), (13.5, 20.), (9.5, 20.)], true);
+            poly(&mut path, &[(15., 7.), (18.5, 6.), (21., 19.), (17.5, 20.)], true);
+        }
+        Icon::Menu => {
+            for y in [7., 12., 17.] {
+                poly(&mut path, &[(4., y), (20., y)], false);
+            }
+        }
+        Icon::Align(k) => {
+            // 0 left, 1 centre, 2 right, 3 top, 4 middle, 5 bottom.
+            let bars = |path: &mut PathBuilder, horiz: bool, pos: [(f32, f32); 2]| {
+                for (i, (a, len)) in pos.iter().enumerate() {
+                    let o = 7. + i as f32 * 7.;
+                    if horiz {
+                        poly(path, &[(*a, o - 2.), (*a + len, o - 2.), (*a + len, o + 2.), (*a, o + 2.)], true);
+                    } else {
+                        poly(path, &[(o - 2., *a), (o + 2., *a), (o + 2., *a + len), (o - 2., *a + len)], true);
+                    }
+                }
+            };
+            match k {
+                0 => { poly(&mut path, &[(4., 3.), (4., 21.)], false); bars(&mut path, true, [(4., 14.), (4., 9.)]); }
+                1 => { poly(&mut path, &[(12., 3.), (12., 21.)], false); bars(&mut path, true, [(5., 14.), (7.5, 9.)]); }
+                2 => { poly(&mut path, &[(20., 3.), (20., 21.)], false); bars(&mut path, true, [(6., 14.), (11., 9.)]); }
+                3 => { poly(&mut path, &[(3., 4.), (21., 4.)], false); bars(&mut path, false, [(4., 14.), (4., 9.)]); }
+                4 => { poly(&mut path, &[(3., 12.), (21., 12.)], false); bars(&mut path, false, [(5., 14.), (7.5, 9.)]); }
+                _ => { poly(&mut path, &[(3., 20.), (21., 20.)], false); bars(&mut path, false, [(6., 14.), (11., 9.)]); }
+            }
+        }
+        Icon::Distribute(horiz) => {
+            for i in 0..3 {
+                let o = 5. + i as f32 * 7.;
+                if horiz {
+                    poly(&mut path, &[(o, 7.), (o + 3., 7.), (o + 3., 17.), (o, 17.)], true);
+                } else {
+                    poly(&mut path, &[(7., o), (17., o), (17., o + 3.), (7., o + 3.)], true);
+                }
+            }
+        }
+        Icon::Snap(on) => {
+            path.move_to(p(7., 4.));
+            path.line_to(p(7., 13.));
+            path.arc_to(point(px(5. * s), px(5. * s)), px(0.), false, false, p(17., 13.));
+            path.line_to(p(17., 4.));
+            poly(&mut path, &[(4., 8.), (10., 8.)], false);
+            poly(&mut path, &[(14., 8.), (20., 8.)], false);
+            if !on {
+                poly(&mut path, &[(3., 21.), (21., 3.)], false);
+            }
+        }
         Icon::Arrowhead(scale) => {
             poly(&mut path, &[(3., 12.), (20., 12.)], false);
             let k = 4.0 + scale * 4.0;
@@ -545,7 +752,7 @@ fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
 }
 
 pub fn icon(icon: Icon, c: u32, sz: f32) -> impl IntoElement {
-    let col = color(c);
+    let col = color(theme::ui(c));
     canvas(|_, _, _| {}, move |b, _, window, _| paint_icon(icon, b, col, window))
         .size(px(sz))
         .flex_none()

@@ -1,7 +1,8 @@
 //! Vector export: renders a board (or the selection) to a standalone SVG with the
 //! needed fonts embedded, mirroring the on-screen layout.
 
-use crate::app::{HAND_FONT, MONO_FONT};
+use crate::app::{HAND_FONT, MONO_FONT, UI_FONT};
+use crate::storage::Files;
 use crate::fonts::FONTS;
 use crate::math::MathLayout;
 use crate::paint::math_font;
@@ -206,6 +207,7 @@ pub fn export(
     doc: &Doc,
     only: Option<&[u64]>,
     math: &HashMap<u64, (u64, Rc<MathLayout>)>,
+    files: &Files,
     m: &mut dyn TextMetrics,
 ) -> Option<Export> {
     let els: Vec<&Element> = doc
@@ -214,7 +216,13 @@ pub fn export(
         .map(|i| &doc.elements[i])
         .filter(|e| only.is_none_or(|ids| ids.contains(&e.id)))
         .collect();
-    let bounds = els.iter().map(|e| e.bounds().inflate(e.style.width * 2.0)).reduce(|a, b| a.union(&b))?;
+    let bounds = els
+        .iter()
+        .map(|e| {
+            let b = e.bounds().inflate(e.style.width * 2.0);
+            if e.shape == Shape::Frame { b.union(&e.frame_label_rect()) } else { b }
+        })
+        .reduce(|a, b| a.union(&b))?;
     let size = bounds.size() + v2(PAD * 2.0, PAD * 2.0);
     let o = v2(PAD, PAD) - bounds.min;
     let mut w = Writer { out: String::new(), o, m, used: BTreeSet::new() };
@@ -241,6 +249,23 @@ pub fn export(
             let pts: Vec<String> = poly.iter().map(|p| format!("{:.1},{:.1}", p.x + o.x, p.y + o.y)).collect();
             let _ = writeln!(w.out, r#"<polygon points="{}" fill="{}"/>"#, pts.join(" "), hex(*fill));
         }
+        for (poly, fill) in &d.ribbons {
+            let pts: Vec<String> = poly.iter().map(|p| format!("{:.1},{:.1}", p.x + o.x, p.y + o.y)).collect();
+            let _ = writeln!(w.out, r#"<polygon points="{}" fill="{}" fill-rule="nonzero"/>"#, pts.join(" "), hex(*fill));
+        }
+        if el.shape == Shape::Image {
+            if let Some(url) = el.file.as_ref().and_then(|f| files.get(f)) {
+                let _ = writeln!(
+                    w.out,
+                    r#"<image x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" preserveAspectRatio="none" href="{}"/>"#,
+                    b.min.x + o.x,
+                    b.min.y + o.y,
+                    b.size().x,
+                    b.size().y,
+                    esc(url)
+                );
+            }
+        }
         for (segs, color, width) in [(&d.hachure, d.hachure_color, d.hachure_width), (&d.stroke, d.stroke_color, d.stroke_width)] {
             if !segs.is_empty() {
                 let _ = writeln!(
@@ -266,6 +291,13 @@ pub fn export(
                         w.rich_text(&t.cells[r][c], origin, HAND_FONT, fs, el.style.stroke, 1.0, false, t.header && r == 0);
                     }
                 }
+            }
+            Shape::Frame => {
+                let r = el.frame_label_rect();
+                let f = font(UI_FONT);
+                let (asc, desc) = w.m.ascent_descent(&f, FRAME_LABEL_FS);
+                let base = r.min.y + r.size().y / 2.0 + (asc - desc) / 2.0;
+                w.run(&el.text.to_string(), &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x868e96, 1.0, None);
             }
             Shape::Math => {
                 if let Some((_, l)) = math.get(&el.id) {
