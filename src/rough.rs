@@ -1,0 +1,261 @@
+//! A tiny "rough.js"-style generator: turns elements into jittered, hand-drawn
+//! looking path segments. Output is world space and deterministic per element seed.
+
+use crate::scene::{Element, FillStyle, Shape, V2, v2};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+#[derive(Clone, Copy, Debug)]
+pub enum Seg {
+    Move(V2),
+    Line(V2),
+    Quad { ctrl: V2, to: V2 },
+}
+
+#[derive(Default)]
+pub struct Drawable {
+    pub stroke: Vec<Seg>,
+    pub stroke_width: f32,
+    pub stroke_color: u32,
+    /// Closed polygons filled solid, with their color.
+    pub solids: Vec<(Vec<V2>, u32)>,
+    pub hachure: Vec<Seg>,
+    pub hachure_color: u32,
+    pub hachure_width: f32,
+}
+
+pub struct Rng(u32);
+
+impl Rng {
+    pub fn new(seed: u32) -> Self {
+        Rng(seed.max(1))
+    }
+    pub fn next(&mut self) -> f32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.0 = x;
+        x as f32 / u32::MAX as f32
+    }
+    pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.next()
+    }
+    fn jitter(&mut self, amount: f32) -> V2 {
+        v2(self.range(-amount, amount), self.range(-amount, amount))
+    }
+}
+
+pub fn rough_line(out: &mut Vec<Seg>, a: V2, b: V2, roughness: f32, passes: u32, rng: &mut Rng) {
+    let len = (b - a).len();
+    if roughness <= 0.0 || len < 1.0 {
+        out.push(Seg::Move(a));
+        out.push(Seg::Line(b));
+        return;
+    }
+    let offset = roughness * (len / 40.0).clamp(0.3, 1.6);
+    let normal = (b - a).perp().norm();
+    for pass in 0..passes {
+        let o = if pass == 0 { offset } else { offset * 1.4 };
+        let s = a + rng.jitter(o);
+        let e = b + rng.jitter(o);
+        let bow = rng.range(-1.0, 1.0) * roughness * (0.6 + len * 0.012);
+        let ctrl = s.lerp(e, rng.range(0.4, 0.6)) + normal * bow;
+        out.push(Seg::Move(s));
+        out.push(Seg::Quad { ctrl, to: e });
+    }
+}
+
+fn rough_polygon(out: &mut Vec<Seg>, pts: &[V2], roughness: f32, rng: &mut Rng) {
+    for i in 0..pts.len() {
+        rough_line(out, pts[i], pts[(i + 1) % pts.len()], roughness, 2, rng);
+    }
+}
+
+fn rough_rounded_rect(out: &mut Vec<Seg>, min: V2, max: V2, r: f32, roughness: f32, rng: &mut Rng) {
+    let corners = [
+        (v2(min.x + r, min.y + r), PI),
+        (v2(max.x - r, min.y + r), -FRAC_PI_2),
+        (v2(max.x - r, max.y - r), 0.0),
+        (v2(min.x + r, max.y - r), FRAC_PI_2),
+    ];
+    for pass in 0..2 {
+        let j = roughness * (0.6 + pass as f32 * 0.5);
+        for (i, (c, start)) in corners.iter().enumerate() {
+            let p = |a: f32| *c + v2(a.cos(), a.sin()) * r;
+            let a0 = p(*start);
+            let a1 = p(start + FRAC_PI_2);
+            let ctrl = *c + v2((start + FRAC_PI_2 * 0.5).cos(), (start + FRAC_PI_2 * 0.5).sin()) * (r * 1.414);
+            out.push(Seg::Move(a0 + rng.jitter(j * 0.5)));
+            out.push(Seg::Quad { ctrl: ctrl + rng.jitter(j), to: a1 + rng.jitter(j * 0.5) });
+            let (nc, ns) = corners[(i + 1) % 4];
+            let next = nc + v2(ns.cos(), ns.sin()) * r;
+            rough_line(out, a1, next, roughness, 1, rng);
+        }
+    }
+}
+
+/// Smooth curve through points using midpoint quadratics.
+fn smooth(out: &mut Vec<Seg>, pts: &[V2]) {
+    if pts.len() < 3 {
+        if let Some(first) = pts.first() {
+            out.push(Seg::Move(*first));
+            for p in &pts[1..] {
+                out.push(Seg::Line(*p));
+            }
+            if pts.len() == 1 {
+                out.push(Seg::Line(*first + v2(0.01, 0.01)));
+            }
+        }
+        return;
+    }
+    out.push(Seg::Move(pts[0]));
+    for i in 1..pts.len() - 1 {
+        out.push(Seg::Quad { ctrl: pts[i], to: pts[i].lerp(pts[i + 1], 0.5) });
+    }
+    out.push(Seg::Line(pts[pts.len() - 1]));
+}
+
+fn rough_ellipse(out: &mut Vec<Seg>, c: V2, r: V2, roughness: f32, rng: &mut Rng) {
+    let perimeter = TAU * ((r.x * r.x + r.y * r.y) * 0.5).sqrt();
+    let n = (perimeter / 12.0).clamp(12.0, 64.0) as usize;
+    for pass in 0..2 {
+        let start = rng.range(0.0, TAU);
+        let overshoot = if roughness > 0.0 { rng.range(0.15, 0.5) * roughness.min(1.5) } else { 0.0 };
+        let scale = 1.0 + rng.range(-0.04, 0.04) * roughness;
+        let wobble = roughness * (0.5 + pass as f32 * 0.4);
+        let pts: Vec<V2> = (0..=n)
+            .map(|i| {
+                let t = start + (i as f32 / n as f32) * (TAU + overshoot);
+                v2(c.x + r.x * scale * t.cos(), c.y + r.y * scale * t.sin()) + rng.jitter(wobble)
+            })
+            .collect();
+        smooth(out, &pts);
+    }
+}
+
+/// Parallel scan lines clipped to a polygon.
+fn hachure_lines(poly: &[V2], gap: f32, angle: f32) -> Vec<(V2, V2)> {
+    let (s, c) = angle.sin_cos();
+    let rot: Vec<V2> = poly.iter().map(|p| v2(p.x * c + p.y * s, -p.x * s + p.y * c)).collect();
+    let (min_y, max_y) = rot.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
+    let unrot = |x: f32, y: f32| v2(x * c - y * s, x * s + y * c);
+    let mut lines = Vec::new();
+    let mut y = min_y + gap * 0.5;
+    while y < max_y {
+        let mut xs: Vec<f32> = Vec::new();
+        for i in 0..rot.len() {
+            let (a, b) = (rot[i], rot[(i + 1) % rot.len()]);
+            if (a.y <= y && b.y > y) || (b.y <= y && a.y > y) {
+                xs.push(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
+            }
+        }
+        xs.sort_by(|a, b| a.total_cmp(b));
+        for pair in xs.chunks_exact(2) {
+            lines.push((unrot(pair[0], y), unrot(pair[1], y)));
+        }
+        y += gap;
+    }
+    lines
+}
+
+pub fn arrowhead(tip: V2, from: V2, len: f32, width: f32, scale: f32) -> [V2; 2] {
+    let dir = (from - tip).norm();
+    let size = (len * 0.3).min((10.0 + width * 3.0) * scale);
+    [tip + dir.rotate(0.42) * size, tip + dir.rotate(-0.42) * size]
+}
+
+/// Hachure lines use a darker tone of the pastel fill so they read on white.
+fn fill_stroke(fill: u32) -> u32 {
+    match fill {
+        0xffc9c9 => 0xff8787,
+        0xb2f2bb => 0x69db7c,
+        0xa5d8ff => 0x4dabf7,
+        0xffec99 => 0xfcc419,
+        0xe9ecef => 0xadb5bd,
+        c => c,
+    }
+}
+
+pub fn generate(el: &Element) -> Drawable {
+    let mut d = Drawable {
+        stroke_width: el.style.width,
+        stroke_color: el.style.stroke,
+        hachure_width: (el.style.width * 0.5).max(1.0),
+        ..Default::default()
+    };
+    let mut rng = Rng::new(el.seed);
+    let r = el.style.roughness;
+    let b = el.bounds();
+
+    let fill_poly = |d: &mut Drawable, poly: Vec<V2>, fill: u32, rng: &mut Rng| match el.style.fill_style {
+        FillStyle::Solid => d.solids.push((poly, fill)),
+        FillStyle::Hachure | FillStyle::CrossHatch => {
+            d.hachure_color = fill_stroke(fill);
+            let gap = (el.style.width * 4.0).max(6.0);
+            let mut angles = vec![-0.715f32];
+            if el.style.fill_style == FillStyle::CrossHatch {
+                angles.push(0.855);
+            }
+            for a in angles {
+                for (p, q) in hachure_lines(&poly, gap, a) {
+                    rough_line(&mut d.hachure, p, q, r * 0.6, 1, rng);
+                }
+            }
+        }
+    };
+
+    match el.shape {
+        Shape::Rectangle | Shape::Diamond | Shape::Ellipse => {
+            if let (Some(poly), Some(fill)) = (el.polygon(), el.style.fill) {
+                fill_poly(&mut d, poly, fill, &mut rng);
+            }
+        }
+        Shape::Table => {
+            let t = el.table.as_ref().unwrap();
+            if t.header && !t.rows.is_empty() {
+                let h = t.rows[0];
+                let poly = vec![b.min, v2(b.max.x, b.min.y), v2(b.max.x, b.min.y + h), v2(b.min.x, b.min.y + h)];
+                let fill = el.style.fill.unwrap_or(0xe9ecef);
+                d.solids.push((poly, fill));
+            }
+        }
+        _ => {}
+    }
+
+    match el.shape {
+        Shape::Rectangle if el.style.rounded => {
+            rough_rounded_rect(&mut d.stroke, b.min, b.max, el.corner_radius(), r, &mut rng)
+        }
+        Shape::Rectangle | Shape::Diamond => {
+            rough_polygon(&mut d.stroke, &el.polygon().unwrap(), r, &mut rng);
+        }
+        Shape::Ellipse => rough_ellipse(&mut d.stroke, b.center(), b.size() * 0.5, r, &mut rng),
+        Shape::Line | Shape::Arrow => {
+            let (a, e) = (el.points[0], el.points[el.points.len() - 1]);
+            rough_line(&mut d.stroke, a, e, r, 2, &mut rng);
+            if el.shape == Shape::Arrow && (e - a).len() > 2.0 {
+                for wing in arrowhead(e, a, (e - a).len(), el.style.width, el.style.arrowhead) {
+                    rough_line(&mut d.stroke, e, wing, r * 0.5, 2, &mut rng);
+                }
+            }
+        }
+        Shape::Pencil => smooth(&mut d.stroke, &el.points),
+        Shape::Table => {
+            let t = el.table.as_ref().unwrap();
+            rough_polygon(&mut d.stroke, &b.corners(), r, &mut rng);
+            let mut y = b.min.y;
+            for h in &t.rows[..t.rows.len() - 1] {
+                y += h;
+                rough_line(&mut d.stroke, v2(b.min.x, y), v2(b.max.x, y), r * 0.5, 1, &mut rng);
+            }
+            let mut x = b.min.x;
+            for w in &t.cols[..t.cols.len() - 1] {
+                x += w;
+                rough_line(&mut d.stroke, v2(x, b.min.y), v2(x, b.max.y), r * 0.5, 1, &mut rng);
+            }
+            d.stroke_width = el.style.width.min(2.0);
+        }
+        Shape::Text | Shape::Code | Shape::Math => {}
+    }
+    d
+}

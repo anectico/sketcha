@@ -1,0 +1,294 @@
+//! Rich text (per-character marks), code highlighting and table text parsing.
+
+use serde::{Deserialize, Serialize};
+use std::ops::Range;
+
+/// Inline formatting for a run of characters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Mark {
+    pub color: Option<u32>,
+    pub highlight: Option<u32>,
+    pub bold: bool,
+}
+
+/// Text with a mark per character. Serialized compactly as text + runs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RichTextRepr", into = "RichTextRepr")]
+pub struct RichText {
+    pub chars: Vec<char>,
+    pub marks: Vec<Mark>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RichTextRepr {
+    text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    runs: Vec<(usize, Mark)>,
+}
+
+impl From<RichTextRepr> for RichText {
+    fn from(r: RichTextRepr) -> Self {
+        let chars: Vec<char> = r.text.chars().collect();
+        let mut marks = Vec::with_capacity(chars.len());
+        for (len, m) in r.runs {
+            marks.extend(std::iter::repeat_n(m, len));
+        }
+        marks.resize(chars.len(), Mark::default());
+        RichText { chars, marks }
+    }
+}
+
+impl From<RichText> for RichTextRepr {
+    fn from(t: RichText) -> Self {
+        let runs = if t.marks.iter().all(|m| *m == Mark::default()) {
+            Vec::new()
+        } else {
+            t.runs().into_iter().map(|(r, m)| (r.len(), m)).collect()
+        };
+        RichTextRepr { text: t.chars.iter().collect(), runs }
+    }
+}
+
+impl From<&str> for RichText {
+    fn from(s: &str) -> Self {
+        let chars: Vec<char> = s.chars().collect();
+        let marks = vec![Mark::default(); chars.len()];
+        RichText { chars, marks }
+    }
+}
+
+impl std::fmt::Display for RichText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for c in &self.chars {
+            write!(f, "{c}")?;
+        }
+        Ok(())
+    }
+}
+
+impl RichText {
+    pub fn len(&self) -> usize {
+        self.chars.len()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.chars.iter().all(|c| c.is_whitespace())
+    }
+
+    pub fn slice(&self, r: Range<usize>) -> String {
+        self.chars[r].iter().collect()
+    }
+
+    /// Runs of identical marks as char ranges.
+    pub fn runs(&self) -> Vec<(Range<usize>, Mark)> {
+        let mut out: Vec<(Range<usize>, Mark)> = Vec::new();
+        for (i, m) in self.marks.iter().enumerate() {
+            match out.last_mut() {
+                Some((r, last)) if last == m => r.end = i + 1,
+                _ => out.push((i..i + 1, *m)),
+            }
+        }
+        out
+    }
+
+    /// Char ranges of each line (without the newline).
+    pub fn lines(&self) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        for (i, c) in self.chars.iter().enumerate() {
+            if *c == '\n' {
+                out.push(start..i);
+                start = i + 1;
+            }
+        }
+        out.push(start..self.chars.len());
+        out
+    }
+
+    /// (line index, column) of a char index.
+    pub fn line_col(&self, idx: usize) -> (usize, usize) {
+        for (i, l) in self.lines().iter().enumerate() {
+            if idx <= l.end {
+                return (i, idx - l.start);
+            }
+        }
+        (0, 0)
+    }
+
+    pub fn index_at(&self, line: usize, col: usize) -> usize {
+        let lines = self.lines();
+        let l = &lines[line.min(lines.len() - 1)];
+        l.start + col.min(l.len())
+    }
+
+    pub fn insert(&mut self, at: usize, s: &str, mark: Mark) -> usize {
+        let at = at.min(self.chars.len());
+        let new: Vec<char> = s.chars().collect();
+        let n = new.len();
+        self.chars.splice(at..at, new);
+        self.marks.splice(at..at, std::iter::repeat_n(mark, n));
+        at + n
+    }
+
+    pub fn delete(&mut self, r: Range<usize>) {
+        let r = r.start.min(self.len())..r.end.min(self.len());
+        self.chars.drain(r.clone());
+        self.marks.drain(r);
+    }
+
+    pub fn mark_at(&self, idx: usize) -> Mark {
+        if idx == 0 { self.marks.first().copied() } else { self.marks.get(idx - 1).copied() }
+            .unwrap_or_default()
+    }
+
+    pub fn apply(&mut self, r: Range<usize>, f: impl Fn(&mut Mark)) {
+        for m in &mut self.marks[r] {
+            f(m);
+        }
+    }
+
+    pub fn utf16_to_char(&self, u: usize) -> usize {
+        let mut acc = 0;
+        for (i, c) in self.chars.iter().enumerate() {
+            if acc >= u {
+                return i;
+            }
+            acc += c.len_utf16();
+        }
+        self.chars.len()
+    }
+
+    pub fn char_to_utf16(&self, ci: usize) -> usize {
+        self.chars[..ci.min(self.len())].iter().map(|c| c.len_utf16()).sum()
+    }
+
+    pub fn word_at(&self, idx: usize) -> Range<usize> {
+        let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
+        let mut s = idx.min(self.len());
+        while s > 0 && is_word(&self.chars[s - 1]) {
+            s -= 1;
+        }
+        let mut e = idx.min(self.len());
+        while e < self.len() && is_word(&self.chars[e]) {
+            e += 1;
+        }
+        s..e
+    }
+}
+
+// ---- code highlighting ---------------------------------------------------------------
+
+pub const CODE_BG: u32 = 0x1e1e2e;
+pub const CODE_FG: u32 = 0xcdd6f4;
+const C_KEYWORD: u32 = 0xcba6f7;
+const C_STRING: u32 = 0xa6e3a1;
+const C_NUMBER: u32 = 0xfab387;
+const C_COMMENT: u32 = 0x7f849c;
+const C_TYPE: u32 = 0xf9e2af;
+const C_FUNC: u32 = 0x89b4fa;
+
+const KEYWORDS: &[&str] = &[
+    "fn", "let", "const", "mut", "pub", "use", "mod", "struct", "enum", "impl", "trait", "if",
+    "else", "for", "while", "loop", "match", "return", "break", "continue", "in", "as", "where",
+    "def", "class", "import", "from", "function", "var", "async", "await", "true", "false", "null",
+    "None", "True", "False", "self", "Self", "this", "new", "type", "interface", "export",
+    "default", "package", "func", "go", "select", "case", "switch", "try", "catch", "finally",
+    "throw", "lambda", "yield", "with", "pass", "elif", "not", "and", "or", "is", "static", "void",
+    "int", "string", "bool", "SELECT", "FROM", "WHERE", "JOIN", "INSERT", "UPDATE", "CREATE",
+];
+
+/// Token colors for one line of code, as byte ranges.
+pub fn highlight_code_line(line: &str) -> Vec<(Range<usize>, u32)> {
+    let b = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if (c == b'/' && b.get(i + 1) == Some(&b'/')) || c == b'#' || (c == b'-' && b.get(i + 1) == Some(&b'-')) {
+            out.push((i..b.len(), C_COMMENT));
+            break;
+        } else if c == b'"' || c == b'\'' || c == b'`' {
+            let start = i;
+            i += 1;
+            while i < b.len() && b[i] != c {
+                if b[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            i = (i + 1).min(b.len());
+            out.push((start..i, C_STRING));
+            continue;
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'.' || b[i] == b'_') {
+                i += 1;
+            }
+            out.push((start..i, C_NUMBER));
+            continue;
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            let word = &line[start..i];
+            let next = line[i..].trim_start().chars().next();
+            let color = if KEYWORDS.contains(&word) {
+                Some(C_KEYWORD)
+            } else if next == Some('(') || next == Some('!') {
+                Some(C_FUNC)
+            } else if word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                Some(C_TYPE)
+            } else {
+                None
+            };
+            if let Some(color) = color {
+                out.push((start..i, color));
+            }
+            continue;
+        }
+        i += line[i..].chars().next().map_or(1, |c| c.len_utf8());
+    }
+    out
+}
+
+// ---- tables from text -----------------------------------------------------------------
+
+/// Parses Markdown pipe tables or tab-separated text. Returns (rows, has_header).
+pub fn parse_table(s: &str) -> Option<(Vec<Vec<String>>, bool)> {
+    let lines: Vec<&str> = s.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    if lines.iter().any(|l| l.contains('\t')) {
+        let rows: Vec<Vec<String>> =
+            lines.iter().map(|l| l.split('\t').map(|c| c.trim().to_string()).collect()).collect();
+        if rows.len() >= 1 && rows.iter().any(|r| r.len() >= 2) {
+            return Some((rows, true));
+        }
+        return None;
+    }
+    if lines.len() < 2 || !lines.iter().all(|l| l.trim().contains('|')) {
+        return None;
+    }
+    let is_sep = |l: &str| {
+        let t = l.trim().trim_matches('|');
+        !t.is_empty() && t.split('|').all(|c| {
+            let c = c.trim();
+            !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':') && c.contains('-')
+        })
+    };
+    let mut header = false;
+    let mut rows = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if is_sep(l) {
+            header |= i == 1;
+            continue;
+        }
+        let t = l.trim();
+        let t = t.strip_prefix('|').unwrap_or(t);
+        let t = t.strip_suffix('|').unwrap_or(t);
+        rows.push(t.split('|').map(|c| c.trim().to_string()).collect::<Vec<_>>());
+    }
+    (rows.iter().any(|r| r.len() >= 2) || header).then_some((rows, header))
+}

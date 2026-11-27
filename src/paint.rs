@@ -1,0 +1,552 @@
+//! Canvas painting: paper backgrounds, elements, selection chrome, and UI icons.
+
+use crate::app::{ACCENT, View};
+use crate::math::{MFont, MathLayout};
+use crate::rough::{Drawable, Seg};
+use crate::scene::{FillStyle, Paper, Rect, Tool, V2, v2};
+use crate::text::CODE_BG;
+use gpui::{
+    App, BorderStyle, Bounds, Font, FontStyle, FontWeight, Hsla, LineCap, LineJoin, PathBuilder,
+    PathStyle, Pixels, Point, SharedString, StrokeOptions, TextAlign, TextRun, Window, canvas, font,
+    point, prelude::*, px, quad, rgb, size,
+};
+
+pub const MATH_FONT: &str = "STIX Two Text";
+pub const SYMBOL_FONT: &str = "Noto Sans Math";
+
+pub fn math_font(f: MFont) -> Font {
+    match f {
+        MFont::Upright => font(MATH_FONT),
+        MFont::Italic => {
+            let mut x = font(MATH_FONT);
+            x.style = FontStyle::Italic;
+            x
+        }
+        MFont::Bold => {
+            let mut x = font(MATH_FONT);
+            x.weight = FontWeight::BOLD;
+            x
+        }
+        MFont::Symbol => font(SYMBOL_FONT),
+    }
+}
+
+pub fn text_run(len: usize, f: Font, c: Hsla) -> TextRun {
+    TextRun { len, font: f, color: c, background_color: None, underline: None, strikethrough: None }
+}
+
+pub struct MathPaint {
+    pub layout: Rc<MathLayout>,
+    /// World position of the formula's left baseline.
+    pub origin: V2,
+    pub color: u32,
+}
+use std::rc::Rc;
+
+pub fn color(c: u32) -> Hsla {
+    rgb(c).into()
+}
+
+pub fn color_a(c: u32, a: f32) -> Hsla {
+    let mut h: Hsla = rgb(c).into();
+    h.a *= a;
+    h
+}
+
+fn spx(view: &View, p: V2) -> Point<Pixels> {
+    let s = view.to_screen(p);
+    point(px(s.x), px(s.y))
+}
+
+fn rect_bounds(a: V2, b: V2) -> Bounds<Pixels> {
+    Bounds { origin: point(px(a.x), px(a.y)), size: size(px(b.x - a.x), px(b.y - a.y)) }
+}
+
+pub struct PaintItem {
+    pub drawable: Rc<Drawable>,
+    pub alpha: f32,
+    pub code_box: Option<Rect>,
+    pub math: Option<MathPaint>,
+}
+
+pub struct Frame {
+    pub items: Vec<PaintItem>,
+    pub view: View,
+    pub paper: Paper,
+    pub selection: Vec<Rect>,
+    pub handles: Option<Rect>,
+    pub group: Option<Rect>,
+    pub marquee: Option<Rect>,
+    pub bind_hover: Option<Rect>,
+    pub edit_cell: Option<Rect>,
+}
+
+pub fn stroke_options(width: f32) -> PathStyle {
+    PathStyle::Stroke(StrokeOptions {
+        line_width: width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        miter_limit: 4.0,
+    })
+}
+
+fn paint_segs(segs: &[Seg], view: &View, width: f32, c: Hsla, window: &mut Window) {
+    if segs.is_empty() {
+        return;
+    }
+    let mut b = PathBuilder::stroke(px(width)).with_style(stroke_options(width));
+    for seg in segs {
+        match *seg {
+            Seg::Move(p) => b.move_to(spx(view, p)),
+            Seg::Line(p) => b.line_to(spx(view, p)),
+            Seg::Quad { ctrl, to } => b.curve_to(spx(view, to), spx(view, ctrl)),
+        }
+    }
+    if let Ok(path) = b.build() {
+        window.paint_path(path, c);
+    }
+}
+
+fn paint_math(m: &MathPaint, alpha: f32, view: &View, window: &mut Window, cx: &mut App) {
+    let z = view.zoom;
+    let c = color_a(m.color, alpha);
+    for g in &m.layout.glyphs {
+        let size = g.size * z;
+        if size < 1.5 {
+            continue;
+        }
+        let f = math_font(g.font);
+        let col = if g.error { color_a(0xe03131, alpha) } else { c };
+        let ts = window.text_system().clone();
+        let fid = ts.resolve_font(&f);
+        let asc = ts.ascent(fid, px(size));
+        let desc = ts.descent(fid, px(size)).abs();
+        let line = ts.shape_line(SharedString::from(g.text.clone()), px(size), &[text_run(g.text.len(), f, col)], None);
+        let p = view.to_screen(m.origin + v2(g.x, g.y));
+        let _ = line.paint(point(px(p.x), px(p.y) - asc), asc + desc, TextAlign::Left, None, window, cx);
+    }
+    for (a, b) in &m.layout.rules {
+        let (p, q) = (view.to_screen(m.origin + *a), view.to_screen(m.origin + *b));
+        let q = v2(q.x.max(p.x + 1.0), q.y.max(p.y + 1.0));
+        window.paint_quad(gpui::fill(rect_bounds(p, q), c));
+    }
+    for (pts, w) in &m.layout.paths {
+        let lw = (w * z).max(1.0);
+        let mut b = PathBuilder::stroke(px(lw)).with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: lw,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            miter_limit: 4.0,
+        }));
+        for (i, p) in pts.iter().enumerate() {
+            let s = spx(view, m.origin + *p);
+            if i == 0 { b.move_to(s) } else { b.line_to(s) }
+        }
+        if let Ok(path) = b.build() {
+            window.paint_path(path, c);
+        }
+    }
+}
+
+fn paint_item(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) {
+    let d = &item.drawable;
+    let a = item.alpha;
+    if let Some(r) = item.code_box {
+        let (p, q) = (view.to_screen(r.min), view.to_screen(r.max));
+        window.paint_quad(quad(
+            rect_bounds(p, q),
+            px(10. * view.zoom),
+            color_a(CODE_BG, a),
+            px(0.),
+            gpui::transparent_black(),
+            BorderStyle::Solid,
+        ));
+    }
+    for (poly, fill) in &d.solids {
+        let mut b = PathBuilder::fill();
+        let pts: Vec<_> = poly.iter().map(|p| spx(view, *p)).collect();
+        b.add_polygon(&pts, true);
+        if let Ok(path) = b.build() {
+            window.paint_path(path, color_a(*fill, a));
+        }
+    }
+    paint_segs(&d.hachure, view, d.hachure_width * view.zoom, color_a(d.hachure_color, a), window);
+    paint_segs(&d.stroke, view, d.stroke_width * view.zoom, color_a(d.stroke_color, a), window);
+    if let Some(m) = &item.math {
+        paint_math(m, a, view, window, cx);
+    }
+}
+
+fn paint_dashed_rect(r: Rect, view: &View, c: Hsla, window: &mut Window) {
+    let mut b = PathBuilder::stroke(px(1.)).dash_array(&[px(5.), px(4.)]);
+    let corners = r.corners().map(|p| spx(view, p));
+    b.add_polygon(&corners, true);
+    if let Ok(path) = b.build() {
+        window.paint_path(path, c);
+    }
+}
+
+fn paint_handle(center: V2, window: &mut Window) {
+    let s = 8.0;
+    window.paint_quad(quad(
+        rect_bounds(center - v2(s / 2., s / 2.), center + v2(s / 2., s / 2.)),
+        px(2.),
+        gpui::white(),
+        px(1.),
+        color(ACCENT),
+        BorderStyle::Solid,
+    ));
+}
+
+fn paint_lines(lines: &[(V2, V2)], c: Hsla, window: &mut Window) {
+    if lines.is_empty() {
+        return;
+    }
+    let mut b = PathBuilder::stroke(px(1.));
+    for (a, e) in lines {
+        b.move_to(point(px(a.x), px(a.y)));
+        b.line_to(point(px(e.x), px(e.y)));
+    }
+    if let Ok(path) = b.build() {
+        window.paint_path(path, c);
+    }
+}
+
+fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
+    let tl = view.to_world(v2(0., 0.));
+    let br = view.to_world(v2(w, h));
+    let z = view.zoom;
+    match paper {
+        Paper::Blank => {}
+        Paper::Dots | Paper::Grid => {
+            let mut step = 20.0;
+            while step * z < 10.0 {
+                step *= 5.0;
+            }
+            let x0 = (tl.x / step).floor() * step;
+            let y0 = (tl.y / step).floor() * step;
+            if paper == Paper::Dots {
+                let dot = color(0xcfd0da);
+                let mut y = y0;
+                while y < br.y {
+                    let mut x = x0;
+                    while x < br.x {
+                        let s = view.to_screen(v2(x, y));
+                        window.paint_quad(gpui::fill(rect_bounds(s - v2(1., 1.), s + v2(1., 1.)), dot));
+                        x += step;
+                    }
+                    y += step;
+                }
+            } else {
+                let (mut minor, mut major) = (Vec::new(), Vec::new());
+                let mut x = x0;
+                while x < br.x {
+                    let sx = view.to_screen(v2(x, 0.)).x;
+                    let l = (v2(sx, 0.), v2(sx, h));
+                    if ((x / step).round() as i64).rem_euclid(5) == 0 { major.push(l) } else { minor.push(l) }
+                    x += step;
+                }
+                let mut y = y0;
+                while y < br.y {
+                    let sy = view.to_screen(v2(0., y)).y;
+                    let l = (v2(0., sy), v2(w, sy));
+                    if ((y / step).round() as i64).rem_euclid(5) == 0 { major.push(l) } else { minor.push(l) }
+                    y += step;
+                }
+                paint_lines(&minor, color(0xeef0f5), window);
+                paint_lines(&major, color(0xdde1ea), window);
+            }
+        }
+        Paper::Ruled => {
+            let step = 32.0;
+            if step * z < 6.0 {
+                return;
+            }
+            let mut lines = Vec::new();
+            let mut y = (tl.y / step).floor() * step;
+            while y < br.y {
+                let sy = view.to_screen(v2(0., y)).y;
+                lines.push((v2(0., sy), v2(w, sy)));
+                y += step;
+            }
+            paint_lines(&lines, color(0xc9dcf5), window);
+            let mx = view.to_screen(v2(-48., 0.)).x;
+            if mx > 0.0 && mx < w {
+                paint_lines(&[(v2(mx, 0.), v2(mx, h))], color(0xf3b0b0), window);
+            }
+        }
+        Paper::Isometric => {
+            let l = 32.0;
+            if l * z < 10.0 {
+                return;
+            }
+            let t = (30f32).to_radians().tan();
+            let dx = l * 30f32.to_radians().cos();
+            let mut lines = Vec::new();
+            // Verticals.
+            let mut x = (tl.x / dx).floor() * dx;
+            while x < br.x {
+                let sx = view.to_screen(v2(x, 0.)).x;
+                lines.push((v2(sx, 0.), v2(sx, h)));
+                x += dx;
+            }
+            // Two diagonal families: y = ±t·x + c, with c spaced by l.
+            let corners = [tl, v2(br.x, tl.y), br, v2(tl.x, br.y)];
+            for sign in [1.0f32, -1.0] {
+                let cs = corners.map(|q| q.y - sign * t * q.x);
+                let c_min = cs.iter().cloned().fold(f32::MAX, f32::min);
+                let c_max = cs.iter().cloned().fold(f32::MIN, f32::max);
+                let mut c = (c_min / l).floor() * l;
+                while c <= c_max {
+                    let a = view.to_screen(v2(tl.x, sign * t * tl.x + c));
+                    let b = view.to_screen(v2(br.x, sign * t * br.x + c));
+                    lines.push((a, b));
+                    c += l;
+                }
+            }
+            paint_lines(&lines, color(0xe3e6ee), window);
+        }
+    }
+}
+
+pub fn paint_scene(f: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let view = &f.view;
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    paint_paper(f.paper, view, w, h, window);
+
+    for item in &f.items {
+        paint_item(item, view, window, cx);
+    }
+
+    let accent = color(ACCENT);
+    if let Some(r) = f.bind_hover {
+        let (a, b) = (view.to_screen(r.min), view.to_screen(r.max));
+        window.paint_quad(quad(rect_bounds(a, b), px(4.), color_a(ACCENT, 0.08), px(2.), accent, BorderStyle::Solid));
+    }
+    for r in &f.selection {
+        paint_dashed_rect(*r, view, accent, window);
+    }
+    if let Some(g) = f.group {
+        paint_dashed_rect(g, view, color_a(ACCENT, 0.6), window);
+    }
+    if let Some(u) = f.handles {
+        for c in u.corners() {
+            paint_handle(view.to_screen(c), window);
+        }
+    }
+    if let Some(r) = f.edit_cell {
+        let (a, b) = (view.to_screen(r.min), view.to_screen(r.max));
+        window.paint_quad(quad(rect_bounds(a, b), px(0.), color_a(ACCENT, 0.06), px(2.), accent, BorderStyle::Solid));
+    }
+    if let Some(r) = f.marquee {
+        let (a, b) = (view.to_screen(r.min), view.to_screen(r.max));
+        window.paint_quad(quad(rect_bounds(a, b), px(0.), color_a(ACCENT, 0.08), px(1.), accent, BorderStyle::Solid));
+    }
+}
+
+// ---- icons ----------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Tool(Tool),
+    Undo,
+    Redo,
+    Width(f32),
+    Rough(f32),
+    Fill(FillStyle),
+    Transparent,
+    Eye(bool),
+    Lock(bool),
+    Plus,
+    Close,
+    Up,
+    Down,
+    Sharp,
+    Round,
+    Arrowhead(f32),
+}
+
+fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
+    let s = f32::from(b.size.width) / 24.0;
+    let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
+    let p = |x: f32, y: f32| point(px(ox + x * s), px(oy + y * s));
+    let mut lw = 1.6 * s;
+    let mut fill: Option<Vec<Point<Pixels>>> = None;
+    let mut path = PathBuilder::stroke(px(lw));
+    let poly = |path: &mut PathBuilder, pts: &[(f32, f32)], closed: bool| {
+        let v: Vec<_> = pts.iter().map(|(x, y)| p(*x, *y)).collect();
+        path.add_polygon(&v, closed);
+    };
+    let circle = |path: &mut PathBuilder, cx: f32, cy: f32, r: f32| {
+        path.move_to(p(cx + r, cy));
+        path.arc_to(point(px(r * s), px(r * s)), px(0.), false, false, p(cx - r, cy));
+        path.arc_to(point(px(r * s), px(r * s)), px(0.), false, false, p(cx + r, cy));
+    };
+    match icon {
+        Icon::Tool(t) => match t {
+            Tool::Hand => {
+                poly(&mut path, &[(8., 13.), (8., 6.)], false);
+                poly(&mut path, &[(11., 12.), (11., 4.)], false);
+                poly(&mut path, &[(14., 12.), (14., 4.5)], false);
+                poly(&mut path, &[(17., 13.), (17., 7.)], false);
+                path.move_to(p(17., 13.));
+                path.curve_to(p(12.5, 21.), p(17., 21.));
+                path.curve_to(p(5., 15.), p(8., 21.));
+                path.line_to(p(5., 12.));
+            }
+            Tool::Select => poly(
+                &mut path,
+                &[(6., 4.), (6., 19.), (10., 15.5), (12.8, 21.), (15.2, 20.), (12.5, 14.5), (18., 14.)],
+                true,
+            ),
+            Tool::Rectangle => poly(&mut path, &[(4., 6.), (20., 6.), (20., 18.), (4., 18.)], true),
+            Tool::Diamond => poly(&mut path, &[(12., 3.5), (20.5, 12.), (12., 20.5), (3.5, 12.)], true),
+            Tool::Ellipse => circle(&mut path, 12., 12., 8.),
+            Tool::Arrow => {
+                poly(&mut path, &[(5., 19.), (19., 5.)], false);
+                poly(&mut path, &[(12., 5.), (19., 5.), (19., 12.)], false);
+            }
+            Tool::Line => poly(&mut path, &[(4., 12.), (20., 12.)], false),
+            Tool::Pencil => {
+                poly(&mut path, &[(5., 19.), (6., 15.), (16., 5.), (19., 8.), (9., 18.)], true);
+                poly(&mut path, &[(14., 7.), (17., 10.)], false);
+            }
+            Tool::Highlighter => {
+                poly(&mut path, &[(6., 16.), (14., 5.), (19., 9.), (11., 20.)], true);
+                poly(&mut path, &[(6., 16.), (4., 21.), (11., 20.)], false);
+                fill = Some(vec![p(14., 5.), p(19., 9.), p(16.8, 12.), p(11.8, 8.)]);
+            }
+            Tool::Text => {
+                poly(&mut path, &[(6., 19.), (12., 5.), (18., 19.)], false);
+                poly(&mut path, &[(8.5, 14.), (15.5, 14.)], false);
+            }
+            Tool::Code => {
+                poly(&mut path, &[(8., 7.), (3., 12.), (8., 17.)], false);
+                poly(&mut path, &[(16., 7.), (21., 12.), (16., 17.)], false);
+                poly(&mut path, &[(13.5, 5.), (10.5, 19.)], false);
+            }
+            Tool::Math => {
+                poly(&mut path, &[(18., 6.), (18., 4.), (6., 4.), (12.5, 12.), (6., 20.), (18., 20.), (18., 18.)], false);
+            }
+            Tool::Table => {
+                poly(&mut path, &[(3., 5.), (21., 5.), (21., 19.), (3., 19.)], true);
+                poly(&mut path, &[(3., 10.), (21., 10.)], false);
+                poly(&mut path, &[(3., 14.5), (21., 14.5)], false);
+                poly(&mut path, &[(9.5, 5.), (9.5, 19.)], false);
+                poly(&mut path, &[(15., 5.), (15., 19.)], false);
+            }
+            Tool::Eraser => {
+                poly(&mut path, &[(4., 15.), (13., 6.), (19.5, 12.5), (11., 21.), (8., 21.)], true);
+                poly(&mut path, &[(8.5, 10.5), (15., 17.)], false);
+                poly(&mut path, &[(11., 21.), (20., 21.)], false);
+            }
+        },
+        Icon::Undo | Icon::Redo => {
+            let m = |x: f32| if matches!(icon, Icon::Redo) { 24. - x } else { x };
+            poly(&mut path, &[(m(10.), 5.), (m(5.), 10.), (m(10.), 15.)], false);
+            path.move_to(p(m(5.), 10.));
+            path.line_to(p(m(14.), 10.));
+            path.curve_to(p(m(14.), 19.), p(m(20.), 14.5));
+            path.line_to(p(m(9.), 19.));
+        }
+        Icon::Width(w) => {
+            lw = w * 1.2 * s;
+            path = PathBuilder::stroke(px(lw));
+            poly(&mut path, &[(4., 12.), (20., 12.)], false);
+        }
+        Icon::Rough(r) => {
+            path.move_to(p(3., 15.));
+            let n = 16;
+            for i in 1..=n {
+                let x = 3. + i as f32 * 18. / n as f32;
+                let y = 15. - (x - 3.) * 0.35 + (i as f32 * 1.9).sin() * r * 1.6;
+                path.line_to(p(x, y));
+            }
+        }
+        Icon::Fill(fs) => {
+            poly(&mut path, &[(4., 4.), (20., 4.), (20., 20.), (4., 20.)], true);
+            match fs {
+                FillStyle::Solid => fill = Some(vec![p(4., 4.), p(20., 4.), p(20., 20.), p(4., 20.)]),
+                _ => {
+                    for i in 0..4 {
+                        let o = 4. + i as f32 * 4.;
+                        poly(&mut path, &[(4., o + 4.), (o + 4., 4.)], false);
+                        poly(&mut path, &[(o, 20.), (20., o)], false);
+                    }
+                    if fs == FillStyle::CrossHatch {
+                        for i in 0..4 {
+                            let o = 4. + i as f32 * 4.;
+                            poly(&mut path, &[(o, 4.), (20., 24. - o)], false);
+                        }
+                    }
+                }
+            }
+        }
+        Icon::Transparent => {
+            poly(&mut path, &[(5., 19.), (19., 5.)], false);
+            if let Ok(pth) = path.with_style(stroke_options(lw)).build() {
+                window.paint_path(pth, color(0xe03131));
+            }
+            return;
+        }
+        Icon::Eye(open) => {
+            path.move_to(p(3., 12.));
+            path.curve_to(p(21., 12.), p(12., 3.));
+            path.curve_to(p(3., 12.), p(12., 21.));
+            if open {
+                circle(&mut path, 12., 12., 3.);
+            } else {
+                poly(&mut path, &[(4., 4.), (20., 20.)], false);
+            }
+        }
+        Icon::Lock(locked) => {
+            poly(&mut path, &[(6., 11.), (18., 11.), (18., 20.), (6., 20.)], true);
+            path.move_to(p(8.5, 11.));
+            path.line_to(p(8.5, 8.));
+            path.curve_to(p(15.5, 8.), p(12., 3.5));
+            if locked {
+                path.line_to(p(15.5, 11.));
+                fill = Some(vec![p(6., 11.), p(18., 11.), p(18., 20.), p(6., 20.)]);
+            }
+        }
+        Icon::Plus => {
+            poly(&mut path, &[(12., 5.), (12., 19.)], false);
+            poly(&mut path, &[(5., 12.), (19., 12.)], false);
+        }
+        Icon::Close => {
+            poly(&mut path, &[(7., 7.), (17., 17.)], false);
+            poly(&mut path, &[(17., 7.), (7., 17.)], false);
+        }
+        Icon::Up => poly(&mut path, &[(6., 15.), (12., 9.), (18., 15.)], false),
+        Icon::Down => poly(&mut path, &[(6., 9.), (12., 15.), (18., 9.)], false),
+        Icon::Sharp => poly(&mut path, &[(5., 19.), (5., 5.), (19., 5.)], false),
+        Icon::Round => {
+            path.move_to(p(5., 19.));
+            path.line_to(p(5., 12.));
+            path.curve_to(p(12., 5.), p(5., 5.));
+            path.line_to(p(19., 5.));
+        }
+        Icon::Arrowhead(scale) => {
+            poly(&mut path, &[(3., 12.), (20., 12.)], false);
+            let k = 4.0 + scale * 4.0;
+            poly(&mut path, &[(20. - k, 12. - k * 0.75), (20., 12.), (20. - k, 12. + k * 0.75)], false);
+        }
+    }
+    if let Some(f) = fill {
+        let mut fb = PathBuilder::fill();
+        fb.add_polygon(&f, true);
+        if let Ok(pth) = fb.build() {
+            window.paint_path(pth, c);
+        }
+    }
+    if let Ok(pth) = path.with_style(stroke_options(lw)).build() {
+        window.paint_path(pth, c);
+    }
+}
+
+pub fn icon(icon: Icon, c: u32, sz: f32) -> impl IntoElement {
+    let col = color(c);
+    canvas(|_, _, _| {}, move |b, _, window, _| paint_icon(icon, b, col, window))
+        .size(px(sz))
+        .flex_none()
+}

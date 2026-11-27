@@ -1,0 +1,303 @@
+//! Vector export: renders a board (or the selection) to a standalone SVG with the
+//! needed fonts embedded, mirroring the on-screen layout.
+
+use crate::app::{HAND_FONT, MONO_FONT};
+use crate::fonts::FONTS;
+use crate::math::MathLayout;
+use crate::paint::math_font;
+use crate::rough::{self, Seg};
+use crate::scene::*;
+use crate::text::{CODE_BG, CODE_FG, Mark, RichText, highlight_code_line};
+use gpui::{Font, FontStyle, FontWeight, font};
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write;
+use std::rc::Rc;
+
+pub trait TextMetrics {
+    fn width(&mut self, text: &str, font: &Font, size: f32) -> f32;
+    /// (ascent, descent) in the same units as `size`.
+    fn ascent_descent(&mut self, font: &Font, size: f32) -> (f32, f32);
+}
+
+pub struct Export {
+    pub svg: String,
+    pub width: f32,
+    pub height: f32,
+    pub count: usize,
+}
+
+const PAD: f32 = 32.0;
+
+fn hex(c: u32) -> String {
+    format!("#{:06x}", c & 0xffffff)
+}
+
+fn esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            c if (c as u32) < 0x20 && c != '\t' => {}
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn path_d(segs: &[Seg], o: V2) -> String {
+    let mut d = String::new();
+    for s in segs {
+        let _ = match *s {
+            Seg::Move(p) => write!(d, "M{:.1} {:.1}", p.x + o.x, p.y + o.y),
+            Seg::Line(p) => write!(d, "L{:.1} {:.1}", p.x + o.x, p.y + o.y),
+            Seg::Quad { ctrl, to } => {
+                write!(d, "Q{:.1} {:.1} {:.1} {:.1}", ctrl.x + o.x, ctrl.y + o.y, to.x + o.x, to.y + o.y)
+            }
+        };
+    }
+    d
+}
+
+struct Writer<'a> {
+    out: String,
+    o: V2,
+    m: &'a mut dyn TextMetrics,
+    /// (family, italic) pairs that need embedding.
+    used: BTreeSet<(&'static str, bool)>,
+}
+
+impl Writer<'_> {
+    fn font_attrs(&mut self, f: &Font) -> String {
+        let family: &'static str = FONTS
+            .iter()
+            .map(|ff| ff.family)
+            .find(|fam| *fam == f.family.as_ref())
+            .unwrap_or("sans-serif");
+        let italic = f.style == FontStyle::Italic;
+        self.used.insert((family, italic));
+        format!(
+            "font-family=\"{family}\" font-weight=\"{}\"{}",
+            f.weight.0 as u32,
+            if italic { " font-style=\"italic\"" } else { "" }
+        )
+    }
+
+    /// One text run with its baseline at `y` and optional highlight box from `top` to `top + lh`.
+    #[allow(clippy::too_many_arguments)]
+    fn run(&mut self, text: &str, f: &Font, size: f32, x: f32, y: f32, color: u32, alpha: f32, bg: Option<(u32, f32, f32)>) -> f32 {
+        let w = self.m.width(text, f, size);
+        let (ox, oy) = (self.o.x, self.o.y);
+        if let Some((c, top, h)) = bg {
+            let _ = writeln!(
+                self.out,
+                r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" fill="{}"/>"#,
+                x + ox,
+                top + oy,
+                w,
+                h,
+                hex(c)
+            );
+        }
+        if !text.trim().is_empty() {
+            let attrs = self.font_attrs(f);
+            let _ = writeln!(
+                self.out,
+                r#"<text x="{:.1}" y="{:.1}" font-size="{:.2}" {attrs} fill="{}"{} xml:space="preserve">{}</text>"#,
+                x + ox,
+                y + oy,
+                size,
+                hex(color),
+                if alpha < 1.0 { format!(" fill-opacity=\"{alpha:.2}\"") } else { String::new() },
+                esc(text)
+            );
+        }
+        w
+    }
+
+    /// Lines of rich (or code) text starting at `origin`, laid out like the screen overlay.
+    fn rich_text(&mut self, t: &RichText, origin: V2, family: &'static str, fs: f32, base: u32, alpha: f32, code: bool, force_bold: bool) {
+        let lh = fs * TEXT_LINE_HEIGHT;
+        for (li, line) in t.lines().iter().enumerate() {
+            let chars = &t.chars[line.clone()];
+            let s: String = chars.iter().collect();
+            let colors: Vec<Option<u32>> = if code {
+                let mut per_byte = vec![None; s.len()];
+                for (r, c) in highlight_code_line(&s) {
+                    per_byte[r].iter_mut().for_each(|b| *b = Some(c));
+                }
+                s.char_indices().map(|(b, _)| per_byte[b]).collect()
+            } else {
+                Vec::new()
+            };
+            let style_at = |i: usize| -> Mark {
+                let m = t.marks[line.start + i];
+                if code { Mark { color: colors[i], highlight: None, bold: false } } else { m }
+            };
+            let top = origin.y + li as f32 * lh;
+            let mut x = origin.x;
+            let mut i = 0;
+            while i < chars.len() {
+                let m = style_at(i);
+                let start = i;
+                while i < chars.len() && style_at(i) == m {
+                    i += 1;
+                }
+                let text: String = chars[start..i].iter().collect();
+                let mut f = font(family);
+                if m.bold || force_bold {
+                    f.weight = FontWeight::BOLD;
+                }
+                let (asc, desc) = self.m.ascent_descent(&f, fs);
+                let baseline = top + lh / 2.0 + (asc - desc) / 2.0;
+                x += self.run(&text, &f, fs, x, baseline, m.color.unwrap_or(base), alpha, m.highlight.map(|h| (h, top, lh)));
+            }
+        }
+    }
+
+    fn math(&mut self, l: &MathLayout, origin: V2, color: u32, alpha: f32) {
+        for g in &l.glyphs {
+            let f = math_font(g.font);
+            let c = if g.error { 0xe03131 } else { color };
+            self.run(&g.text, &f, g.size, origin.x + g.x, origin.y + g.y, c, alpha, None);
+        }
+        let o = self.o + origin;
+        for (a, b) in &l.rules {
+            let _ = writeln!(
+                self.out,
+                r#"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" fill="{}"/>"#,
+                a.x + o.x,
+                a.y + o.y,
+                (b.x - a.x).max(0.5),
+                (b.y - a.y).max(0.5),
+                hex(color)
+            );
+        }
+        for (pts, w) in &l.paths {
+            let p: Vec<String> = pts.iter().map(|q| format!("{:.2},{:.2}", q.x + o.x, q.y + o.y)).collect();
+            let _ = writeln!(
+                self.out,
+                r#"<polyline points="{}" fill="none" stroke="{}" stroke-width="{:.2}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+                p.join(" "),
+                hex(color),
+                w
+            );
+        }
+    }
+}
+
+pub fn export(
+    doc: &Doc,
+    only: Option<&[u64]>,
+    math: &HashMap<u64, (u64, Rc<MathLayout>)>,
+    m: &mut dyn TextMetrics,
+) -> Option<Export> {
+    let els: Vec<&Element> = doc
+        .paint_order()
+        .into_iter()
+        .map(|i| &doc.elements[i])
+        .filter(|e| only.is_none_or(|ids| ids.contains(&e.id)))
+        .collect();
+    let bounds = els.iter().map(|e| e.bounds().inflate(e.style.width * 2.0)).reduce(|a, b| a.union(&b))?;
+    let size = bounds.size() + v2(PAD * 2.0, PAD * 2.0);
+    let o = v2(PAD, PAD) - bounds.min;
+    let mut w = Writer { out: String::new(), o, m, used: BTreeSet::new() };
+
+    for el in &els {
+        let alpha = el.style.opacity;
+        if alpha < 1.0 {
+            let _ = writeln!(w.out, r#"<g opacity="{alpha:.2}">"#);
+        }
+        let b = el.bounds();
+        if el.shape == Shape::Code {
+            let _ = writeln!(
+                w.out,
+                r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="10" fill="{}"/>"#,
+                b.min.x + o.x,
+                b.min.y + o.y,
+                b.size().x,
+                b.size().y,
+                hex(CODE_BG)
+            );
+        }
+        let d = rough::generate(el);
+        for (poly, fill) in &d.solids {
+            let pts: Vec<String> = poly.iter().map(|p| format!("{:.1},{:.1}", p.x + o.x, p.y + o.y)).collect();
+            let _ = writeln!(w.out, r#"<polygon points="{}" fill="{}"/>"#, pts.join(" "), hex(*fill));
+        }
+        for (segs, color, width) in [(&d.hachure, d.hachure_color, d.hachure_width), (&d.stroke, d.stroke_color, d.stroke_width)] {
+            if !segs.is_empty() {
+                let _ = writeln!(
+                    w.out,
+                    r#"<path d="{}" fill="none" stroke="{}" stroke-width="{:.2}" stroke-linecap="round" stroke-linejoin="round"/>"#,
+                    path_d(segs, o),
+                    hex(color),
+                    width
+                );
+            }
+        }
+        let fs = el.style.font_size;
+        match el.shape {
+            Shape::Text => w.rich_text(&el.text, el.points[0], HAND_FONT, fs, el.style.stroke, 1.0, false, false),
+            Shape::Code => {
+                w.rich_text(&el.text, el.points[0] + v2(CODE_PAD, CODE_PAD), MONO_FONT, fs, CODE_FG, 1.0, true, false)
+            }
+            Shape::Table => {
+                let t = el.table.as_ref().unwrap();
+                for r in 0..t.rows.len() {
+                    for c in 0..t.cols.len() {
+                        let origin = el.points[0] + t.cell_origin(r, c) + v2(CELL_PAD_X, CELL_PAD_Y);
+                        w.rich_text(&t.cells[r][c], origin, HAND_FONT, fs, el.style.stroke, 1.0, false, t.header && r == 0);
+                    }
+                }
+            }
+            Shape::Math => {
+                if let Some((_, l)) = math.get(&el.id) {
+                    let origin = el.points[0] + v2(MATH_PAD, MATH_PAD + l.ascent);
+                    w.math(l, origin, el.style.stroke, 1.0);
+                }
+            }
+            _ => {}
+        }
+        if alpha < 1.0 {
+            w.out.push_str("</g>\n");
+        }
+    }
+
+    let mut faces = String::new();
+    for f in FONTS {
+        if w.used.contains(&(f.family, f.italic)) {
+            let _ = write!(
+                faces,
+                "@font-face{{font-family:'{}';font-weight:{};font-style:{};src:url(data:font/ttf;base64,{}) format('truetype');}}",
+                f.family,
+                f.weight,
+                if f.italic { "italic" } else { "normal" },
+                base64(f.data)
+            );
+        }
+    }
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.0}\" height=\"{h:.0}\" viewBox=\"0 0 {w:.1} {h:.1}\">\n<defs><style>{faces}</style></defs>\n<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n{body}</svg>\n",
+        w = size.x,
+        h = size.y,
+        body = w.out
+    );
+    Some(Export { svg, width: size.x, height: size.y, count: els.len() })
+}

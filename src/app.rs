@@ -1,0 +1,1811 @@
+//! Whiteboard state, commands, pointer/keyboard input and in-place text editing.
+
+use crate::math::MathLayout;
+use crate::rough::Drawable;
+use crate::scene::Element;
+use crate::scene::*;
+use crate::storage;
+use crate::web;
+use crate::text::{Mark, RichText, parse_table};
+use gpui::{
+    ClipboardItem, Context, EntityInputHandler, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, SharedString, TextRun,
+    UTF16Selection, Window, font, px,
+};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
+
+pub const ACCENT: u32 = 0x6965db;
+pub const UI_FONT: &str = "IBM Plex Sans";
+pub const HAND_FONT: &str = "Kalam";
+pub const MONO_FONT: &str = "JetBrains Mono";
+const CLIP_MARKER: &str = "\u{2063}ex-concept:elements";
+
+pub fn pv(p: Point<Pixels>) -> V2 {
+    v2(f32::from(p.x), f32::from(p.y))
+}
+
+#[derive(Clone, Copy)]
+pub struct View {
+    pub pan: V2,
+    pub zoom: f32,
+}
+
+impl View {
+    pub fn to_screen(&self, p: V2) -> V2 {
+        (p + self.pan) * self.zoom
+    }
+    pub fn to_world(&self, s: V2) -> V2 {
+        s * (1.0 / self.zoom) - self.pan
+    }
+}
+
+pub enum Drag {
+    None,
+    Creating { id: u64 },
+    Moving { start: V2, originals: Vec<(u64, Vec<V2>)> },
+    Resizing { id: u64, corner: usize, original: Element },
+    Marquee { start: V2, current: V2 },
+    Panning { last: V2 },
+    Erasing { changed: bool },
+    TextSelect,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Target {
+    Text(u64),
+    Cell(u64, usize, usize),
+    BoardName(usize),
+    LayerName(u32),
+}
+
+pub struct Editing {
+    pub target: Target,
+    pub caret: usize,
+    pub anchor: usize,
+    pub is_new: bool,
+    pub typing: Option<Mark>,
+    /// Text being edited for names (boards/layers).
+    pub buffer: RichText,
+    pub snapshot: Option<Snapshot>,
+}
+
+impl Editing {
+    pub fn sel(&self) -> Range<usize> {
+        self.caret.min(self.anchor)..self.caret.max(self.anchor)
+    }
+}
+
+pub struct Whiteboard {
+    pub focus: FocusHandle,
+    pub boards: Vec<Doc>,
+    pub active: usize,
+    pub selected: Vec<u64>,
+    pub tool: Tool,
+    pub style: Style,
+    pub drag: Drag,
+    pending: Option<Snapshot>,
+    clipboard: Vec<Element>,
+    seed: u32,
+    pub editing: Option<Editing>,
+    pub erasing: Vec<u64>,
+    pub eraser_partial: bool,
+    pub space_down: bool,
+    cursor: V2,
+    pub bind_hover: Option<u64>,
+    pub cache: HashMap<u64, (u64, Rc<Drawable>)>,
+    pub math: HashMap<u64, (u64, Rc<MathLayout>)>,
+    pub confirm_close: Option<usize>,
+    pub dirty: bool,
+    pub saved_ok: bool,
+    pub viewport: V2,
+    pub layers_open: bool,
+    pub loaded: bool,
+    saving: bool,
+    pub toast: Option<String>,
+    toast_seq: u64,
+}
+
+impl Whiteboard {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        // Load saved boards, then autosave whenever something changed.
+        cx.spawn(async move |this, cx| {
+            let saved = storage::load().await;
+            let loaded = this.update(cx, |this, cx| {
+                match saved {
+                    Some(s) => {
+                        this.active = s.active.min(s.boards.len() - 1);
+                        this.boards = s.boards;
+                    }
+                    None => {
+                        this.boards = vec![crate::demo::welcome_board()];
+                        this.active = 0;
+                        this.dirty = true;
+                    }
+                }
+                this.loaded = true;
+                // Write once right away so data migrates to (and is verified in) IndexedDB.
+                this.dirty = true;
+                this.cache.clear();
+                this.math.clear();
+                cx.notify();
+            });
+            if loaded.is_err() {
+                return;
+            }
+            web::persist();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let job = this.update(cx, |this, _| {
+                    if this.loaded && this.dirty && !this.saving {
+                        this.dirty = false;
+                        this.saving = true;
+                        Some(storage::serialize(&this.boards, this.active))
+                    } else {
+                        None
+                    }
+                });
+                let json = match job {
+                    Err(_) => break,
+                    Ok(None) => continue,
+                    Ok(Some(json)) => json,
+                };
+                let ok = match json {
+                    Some(json) => storage::save(json).await,
+                    None => false,
+                };
+                let alive = this.update(cx, |this, cx| {
+                    this.saving = false;
+                    if this.saved_ok != ok {
+                        this.saved_ok = ok;
+                        cx.notify();
+                    }
+                    if !ok {
+                        this.dirty = true;
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let boards = vec![Doc::new("Board 1")];
+        let active = 0;
+        Whiteboard {
+            focus,
+            boards,
+            active,
+            selected: Vec::new(),
+            tool: Tool::Select,
+            style: Style::default(),
+            drag: Drag::None,
+            pending: None,
+            clipboard: Vec::new(),
+            seed: 0x2545_f491,
+            editing: None,
+            erasing: Vec::new(),
+            eraser_partial: true,
+            space_down: false,
+            cursor: v2(400., 300.),
+            bind_hover: None,
+            cache: HashMap::new(),
+            math: HashMap::new(),
+            confirm_close: None,
+            dirty: false,
+            saved_ok: true,
+            viewport: v2(1200., 800.),
+            layers_open: true,
+            loaded: false,
+            saving: false,
+            toast: None,
+            toast_seq: 0,
+        }
+    }
+
+    pub fn doc(&self) -> &Doc {
+        &self.boards[self.active]
+    }
+
+    pub fn doc_mut(&mut self) -> &mut Doc {
+        &mut self.boards[self.active]
+    }
+
+    pub fn view(&self) -> View {
+        View { pan: self.doc().pan, zoom: self.doc().zoom }
+    }
+
+    fn set_view(&mut self, v: View) {
+        let d = self.doc_mut();
+        d.pan = v.pan;
+        d.zoom = v.zoom;
+        self.dirty = true;
+    }
+
+    /// Marks the boards for the autosave loop.
+    pub fn save(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast_seq += 1;
+        let seq = self.toast_seq;
+        self.toast = Some(msg.into());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(3500)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast_seq == seq {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ---- files -------------------------------------------------------------------------
+
+    pub fn save_board_file(&mut self, cx: &mut Context<Self>) {
+        self.finish_editing();
+        let name = format!("{}.board.json", web::file_stem(&self.doc().name));
+        web::download(&name, "application/json", &storage::board_to_file(self.doc()));
+        self.show_toast(format!("Saved {name}"), cx);
+    }
+
+    pub fn backup_all(&mut self, cx: &mut Context<Self>) {
+        self.finish_editing();
+        web::download("ex-concept-backup.json", "application/json", &storage::boards_to_file(&self.boards));
+        self.show_toast(format!("Backed up {} boards", self.boards.len()), cx);
+    }
+
+    /// Opens a board file (or backup) as new tab(s); never overwrites existing boards.
+    pub fn open_board_file(&mut self, cx: &mut Context<Self>) {
+        if !web::CAN_OPEN {
+            self.show_toast("Opening files works in the browser build", cx);
+            return;
+        }
+        let picked = web::pick_file(".json,application/json");
+        cx.spawn(async move |this, cx| {
+            let Some(text) = picked.await else { return };
+            let _ = this.update(cx, |this, cx| match storage::boards_from_file(&text) {
+                Ok(docs) => {
+                    this.leave_board();
+                    let n = docs.len();
+                    let first = docs[0].name.clone();
+                    this.boards.extend(docs);
+                    this.active = this.boards.len() - n;
+                    this.save();
+                    let msg = if n == 1 { format!("Opened “{first}”") } else { format!("Opened {n} boards") };
+                    this.show_toast(msg, cx);
+                }
+                Err(e) => this.show_toast(format!("Couldn't open file: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Exports the selection (or the whole board) as SVG or PNG.
+    pub fn export_image(&mut self, png: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_editing();
+        let only = (!self.selected.is_empty()).then(|| self.selected.clone());
+        let mut metrics = crate::ui::WindowMeasure(window);
+        let Some(ex) = crate::svg::export(self.doc(), only.as_deref(), &self.math, &mut metrics) else {
+            self.show_toast("Nothing to export — the board is empty", cx);
+            return;
+        };
+        let what = if only.is_some() { format!("{} selected", ex.count) } else { "board".to_string() };
+        let stem = web::file_stem(&self.doc().name);
+        if !png {
+            web::download(&format!("{stem}.svg"), "image/svg+xml", &ex.svg);
+            self.show_toast(format!("Exported {what} as SVG"), cx);
+            return;
+        }
+        let task = web::png_from_svg(&ex.svg, ex.width, ex.height, 2.0);
+        cx.spawn(async move |this, cx| {
+            let bytes = task.await;
+            let _ = this.update(cx, |this, cx| match bytes {
+                Some(b) => {
+                    web::download_bin(&format!("{stem}.png"), "image/png", &b);
+                    this.show_toast(format!("Exported {what} as PNG"), cx);
+                }
+                None => this.show_toast("PNG export works in the browser build — use SVG here", cx),
+            });
+        })
+        .detach();
+    }
+
+    fn next_seed(&mut self) -> u32 {
+        self.seed = self.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        self.seed
+    }
+
+    pub fn add(&mut self, shape: Shape, points: Vec<V2>, style: Style) -> u64 {
+        let seed = self.next_seed();
+        let d = self.doc_mut();
+        let id = d.next_id;
+        d.next_id += 1;
+        let layer = d.active_layer;
+        d.elements.push(Element::new(id, shape, points, style, seed, layer));
+        id
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Element> {
+        self.doc().elements.iter().find(|e| e.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Element> {
+        self.doc_mut().elements.iter_mut().find(|e| e.id == id)
+    }
+
+    // ---- history ---------------------------------------------------------------
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { elements: self.doc().elements.clone(), layers: self.doc().layers.clone() }
+    }
+
+    fn begin(&mut self) {
+        self.pending = Some(self.snapshot());
+    }
+
+    fn push_undo(&mut self, snap: Snapshot) {
+        let d = self.doc_mut();
+        d.undo.push(snap);
+        if d.undo.len() > 200 {
+            d.undo.remove(0);
+        }
+        d.redo.clear();
+        self.dirty = true;
+    }
+
+    fn commit(&mut self) {
+        if let Some(snap) = self.pending.take() {
+            self.push_undo(snap);
+        }
+        self.update_bindings();
+    }
+
+    fn restore(&mut self, s: Snapshot) -> Snapshot {
+        let cur = self.snapshot();
+        let d = self.doc_mut();
+        d.elements = s.elements;
+        d.layers = s.layers;
+        if d.layer(d.active_layer).is_none() {
+            d.active_layer = d.layers.last().map_or(1, |l| l.id);
+        }
+        let ids: Vec<u64> = self.doc().elements.iter().map(|e| e.id).collect();
+        self.selected.retain(|id| ids.contains(id));
+        self.dirty = true;
+        cur
+    }
+
+    pub fn undo(&mut self) {
+        self.finish_editing();
+        if let Some(prev) = self.doc_mut().undo.pop() {
+            let cur = self.restore(prev);
+            self.doc_mut().redo.push(cur);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        self.finish_editing();
+        if let Some(next) = self.doc_mut().redo.pop() {
+            let cur = self.restore(next);
+            self.doc_mut().undo.push(cur);
+        }
+    }
+
+    // ---- commands --------------------------------------------------------------
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.finish_editing();
+        self.tool = tool;
+        if tool != Tool::Select {
+            self.selected.clear();
+        }
+        if tool == Tool::Highlighter {
+            self.style.stroke = 0xffd43b;
+        } else if self.style.stroke == 0xffd43b {
+            self.style.stroke = 0x1e1e1e;
+        }
+    }
+
+    pub fn displayed_style(&self) -> Style {
+        match self.selected.as_slice() {
+            [id] => self.get(*id).map(|e| e.style).unwrap_or(self.style),
+            _ => self.style,
+        }
+    }
+
+    pub fn apply_style(&mut self, f: impl Fn(&mut Style)) {
+        f(&mut self.style);
+        let sel = self.selected.clone();
+        if !sel.is_empty() {
+            self.begin();
+            for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+                f(&mut el.style);
+            }
+            self.commit();
+        }
+    }
+
+    /// Applies inline formatting: to the text selection while editing, to the
+    /// next typed characters when nothing is selected, or to whole selected texts.
+    pub fn apply_mark(&mut self, f: impl Fn(&mut Mark)) {
+        if let Some(ed) = &self.editing {
+            let sel = ed.sel();
+            if sel.is_empty() {
+                let caret = ed.caret;
+                let mut m = self.edit_text().map(|t| t.mark_at(caret)).unwrap_or_default();
+                if let Some(t) = self.editing.as_ref().unwrap().typing {
+                    m = t;
+                }
+                f(&mut m);
+                self.editing.as_mut().unwrap().typing = Some(m);
+            } else if let Some(t) = self.edit_text_mut() {
+                t.apply(sel, f);
+                self.dirty = true;
+            }
+            return;
+        }
+        let sel = self.selected.clone();
+        if sel.is_empty() {
+            return;
+        }
+        self.begin();
+        for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+            let n = el.text.len();
+            el.text.apply(0..n, &f);
+            if let Some(t) = &mut el.table {
+                for cell in t.cells.iter_mut().flatten() {
+                    let n = cell.len();
+                    cell.apply(0..n, &f);
+                }
+            }
+        }
+        self.commit();
+    }
+
+    /// Current mark at the caret (for showing toggle state).
+    pub fn current_mark(&self) -> Option<Mark> {
+        let ed = self.editing.as_ref()?;
+        if let Some(t) = ed.typing {
+            return Some(t);
+        }
+        let t = self.edit_text()?;
+        let sel = ed.sel();
+        Some(if sel.is_empty() { t.mark_at(ed.caret) } else { t.marks[sel.start] })
+    }
+
+    pub fn delete_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.begin();
+        let sel = std::mem::take(&mut self.selected);
+        self.doc_mut().elements.retain(|e| !sel.contains(&e.id));
+        self.commit();
+    }
+
+    pub fn duplicate(&mut self, source: Vec<Element>, offset: V2) {
+        if source.is_empty() {
+            return;
+        }
+        self.begin();
+        self.selected.clear();
+        let mut map = HashMap::new();
+        for el in &source {
+            let id = self.add(el.shape, el.points.clone(), el.style);
+            map.insert(el.id, id);
+            let new = self.get_mut(id).unwrap();
+            new.text = el.text.clone();
+            new.table = el.table.clone();
+            new.translate(offset);
+            self.selected.push(id);
+        }
+        // Keep arrow bindings inside the duplicated set.
+        for el in &source {
+            let id = map[&el.id];
+            let sb = el.start_bind.and_then(|b| map.get(&b).copied());
+            let eb = el.end_bind.and_then(|b| map.get(&b).copied());
+            let new = self.get_mut(id).unwrap();
+            new.start_bind = sb;
+            new.end_bind = eb;
+        }
+        self.commit();
+    }
+
+    pub fn selected_elements(&self) -> Vec<Element> {
+        self.doc().elements.iter().filter(|e| self.selected.contains(&e.id)).cloned().collect()
+    }
+
+    pub fn reorder(&mut self, to_front: bool) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.begin();
+        let sel = self.selected.clone();
+        let (s, rest): (Vec<Element>, Vec<Element>) =
+            self.doc_mut().elements.drain(..).partition(|e| sel.contains(&e.id));
+        self.doc_mut().elements = if to_front { [rest, s].concat() } else { [s, rest].concat() };
+        self.commit();
+    }
+
+    pub fn clear(&mut self) {
+        self.begin();
+        self.doc_mut().elements.clear();
+        self.selected.clear();
+        self.commit();
+    }
+
+    pub fn zoom_at(&mut self, screen: V2, factor: f32) {
+        let mut v = self.view();
+        let world = v.to_world(screen);
+        v.zoom = (v.zoom * factor).clamp(0.05, 30.0);
+        v.pan = screen * (1.0 / v.zoom) - world;
+        self.set_view(v);
+    }
+
+    pub fn zoom_center(&mut self, factor: f32) {
+        self.zoom_at(self.viewport * 0.5, factor);
+    }
+
+    pub fn reset_zoom(&mut self) {
+        let mut v = self.view();
+        let center = v.to_world(self.viewport * 0.5);
+        v.zoom = 1.0;
+        v.pan = self.viewport * 0.5 - center;
+        self.set_view(v);
+    }
+
+    pub fn set_paper(&mut self, p: Paper) {
+        self.doc_mut().paper = p;
+        self.dirty = true;
+    }
+
+    // ---- tables --------------------------------------------------------------------
+
+    pub fn table_target(&self) -> Option<(u64, Option<(usize, usize)>)> {
+        if let Some(Editing { target: Target::Cell(id, r, c), .. }) = &self.editing {
+            return Some((*id, Some((*r, *c))));
+        }
+        match self.selected.as_slice() {
+            [id] if self.get(*id).is_some_and(|e| e.shape == Shape::Table) => Some((*id, None)),
+            _ => None,
+        }
+    }
+
+    pub fn table_op(&mut self, op: &str) {
+        let Some((id, cell)) = self.table_target() else { return };
+        let fs = self.get(id).unwrap().style.font_size;
+        let snap = self.snapshot();
+        let el = self.get_mut(id).unwrap();
+        let t = el.table.as_mut().unwrap();
+        let (r, c) = cell.unwrap_or((t.rows.len() - 1, t.cols.len() - 1));
+        match op {
+            "row+" => t.add_row(r + 1, fs),
+            "col+" => t.add_col(c + 1),
+            "row-" => t.remove_row(r),
+            "col-" => t.remove_col(c),
+            "header" => t.header = !t.header,
+            _ => {}
+        }
+        let (rows, cols) = (t.rows.len(), t.cols.len());
+        self.push_undo(snap);
+        if let Some(ed) = &mut self.editing {
+            if let Target::Cell(_, r, c) = &mut ed.target {
+                *r = (*r).min(rows - 1);
+                *c = (*c).min(cols - 1);
+                ed.caret = 0;
+                ed.anchor = 0;
+            }
+        }
+        self.update_bindings();
+    }
+
+    // ---- layers ----------------------------------------------------------------------
+
+    pub fn add_layer(&mut self) {
+        self.begin();
+        let d = self.doc_mut();
+        let id = d.layers.iter().map(|l| l.id).max().unwrap_or(0) + 1;
+        let at = d.layer_index(d.active_layer) + 1;
+        d.layers.insert(at, Layer { id, name: format!("Layer {id}"), visible: true, locked: false });
+        d.active_layer = id;
+        self.commit();
+    }
+
+    pub fn layer_toggle(&mut self, id: u32, lock: bool) {
+        self.begin();
+        if let Some(l) = self.doc_mut().layers.iter_mut().find(|l| l.id == id) {
+            if lock { l.locked = !l.locked } else { l.visible = !l.visible }
+        }
+        let doc = self.doc();
+        let keep: Vec<u64> = self
+            .selected
+            .iter()
+            .copied()
+            .filter(|s| doc.elements.iter().any(|e| e.id == *s && doc.is_editable(e)))
+            .collect();
+        self.selected = keep;
+        self.commit();
+    }
+
+    pub fn delete_layer(&mut self) {
+        if self.doc().layers.len() < 2 {
+            return;
+        }
+        self.begin();
+        let d = self.doc_mut();
+        let id = d.active_layer;
+        d.layers.retain(|l| l.id != id);
+        d.elements.retain(|e| e.layer != id);
+        d.active_layer = d.layers.last().unwrap().id;
+        self.selected.clear();
+        self.commit();
+    }
+
+    pub fn move_layer(&mut self, up: bool) {
+        self.begin();
+        let d = self.doc_mut();
+        let i = d.layer_index(d.active_layer);
+        let j = if up { i + 1 } else { i.wrapping_sub(1) };
+        if j < d.layers.len() {
+            d.layers.swap(i, j);
+        }
+        self.commit();
+    }
+
+    pub fn selection_to_active_layer(&mut self) {
+        self.begin();
+        let sel = self.selected.clone();
+        let d = self.doc_mut();
+        let layer = d.active_layer;
+        for el in d.elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+            el.layer = layer;
+        }
+        self.commit();
+    }
+
+    pub fn set_active_layer(&mut self, id: u32) {
+        self.doc_mut().active_layer = id;
+        self.dirty = true;
+    }
+
+    // ---- boards ------------------------------------------------------------------------
+
+    pub fn leave_board(&mut self) {
+        self.finish_editing();
+        self.selected.clear();
+        self.drag = Drag::None;
+        self.cache.clear();
+        self.confirm_close = None;
+    }
+
+    pub fn switch_board(&mut self, i: usize) {
+        if i != self.active && i < self.boards.len() {
+            self.leave_board();
+            self.active = i;
+            self.dirty = true;
+        }
+    }
+
+    pub fn new_board(&mut self) {
+        self.leave_board();
+        let n = self.boards.len() + 1;
+        self.boards.push(Doc::new(format!("Board {n}")));
+        self.active = self.boards.len() - 1;
+        self.save();
+    }
+
+    pub fn close_board(&mut self, i: usize) {
+        if self.boards.len() < 2 {
+            return;
+        }
+        if !self.boards[i].elements.is_empty() && self.confirm_close != Some(i) {
+            self.confirm_close = Some(i);
+            return;
+        }
+        self.leave_board();
+        self.boards.remove(i);
+        if self.active >= i && self.active > 0 {
+            self.active -= 1;
+        }
+        self.save();
+    }
+
+    pub fn perf_board(&mut self) {
+        self.leave_board();
+        let doc = crate::demo::perf_board(2000);
+        self.boards.push(doc);
+        self.active = self.boards.len() - 1;
+        self.save();
+    }
+
+    // ---- arrows ------------------------------------------------------------------------
+
+    /// Re-attaches bound arrow endpoints to the outlines of their shapes.
+    pub fn update_bindings(&mut self) {
+        let d = self.doc_mut();
+        if !d.elements.iter().any(|e| e.start_bind.is_some() || e.end_bind.is_some()) {
+            return;
+        }
+        let index: HashMap<u64, usize> = d.elements.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        for i in 0..d.elements.len() {
+            let el = &d.elements[i];
+            if !el.shape.is_linear() || (el.start_bind.is_none() && el.end_bind.is_none()) {
+                continue;
+            }
+            let s_shape = el.start_bind.and_then(|b| index.get(&b)).map(|j| d.elements[*j].clone());
+            let e_shape = el.end_bind.and_then(|b| index.get(&b)).map(|j| d.elements[*j].clone());
+            let last = el.points.len() - 1;
+            let s_ref = s_shape.as_ref().map_or(el.points[0], |s| s.bounds().center());
+            let e_ref = e_shape.as_ref().map_or(el.points[last], |s| s.bounds().center());
+            let el = &mut d.elements[i];
+            if let Some(s) = &s_shape {
+                el.points[0] = s.boundary_toward(e_ref, 6.0);
+            }
+            if let Some(s) = &e_shape {
+                el.points[last] = s.boundary_toward(s_ref, 6.0);
+            }
+        }
+    }
+
+    fn bind_target(&self, w: V2, exclude: u64) -> Option<u64> {
+        let tol = 4.0 / self.view().zoom;
+        let doc = self.doc();
+        doc.paint_order()
+            .into_iter()
+            .rev()
+            .map(|i| &doc.elements[i])
+            .find(|e| {
+                e.id != exclude
+                    && e.shape.bindable()
+                    && doc.is_editable(e)
+                    && (e.bounds().inflate(tol).contains(w))
+            })
+            .map(|e| e.id)
+    }
+
+    // ---- hit testing -------------------------------------------------------------------
+
+    fn hit_test(&self, p: V2) -> Option<u64> {
+        let tol = 6.0 / self.view().zoom;
+        let doc = self.doc();
+        doc.paint_order()
+            .into_iter()
+            .rev()
+            .map(|i| &doc.elements[i])
+            .find(|e| doc.is_editable(e) && e.hit(p, tol))
+            .map(|e| e.id)
+    }
+
+    pub fn selection_pad(&self) -> f32 {
+        6.0 / self.view().zoom
+    }
+
+    fn handle_at(&self, p: V2) -> Option<(u64, usize)> {
+        let [id] = self.selected.as_slice() else { return None };
+        let el = self.get(*id)?;
+        let b = el.bounds().inflate(self.selection_pad());
+        let r = 8.0 / self.view().zoom;
+        b.corners().iter().position(|c| (*c - p).len() <= r).map(|i| (*id, i))
+    }
+
+    // ---- text editing --------------------------------------------------------------------
+
+    pub fn edit_text(&self) -> Option<&RichText> {
+        let ed = self.editing.as_ref()?;
+        match ed.target {
+            Target::Text(id) => self.get(id).map(|e| &e.text),
+            Target::Cell(id, r, c) => self.get(id)?.table.as_ref()?.cells.get(r)?.get(c),
+            Target::BoardName(_) | Target::LayerName(_) => Some(&ed.buffer),
+        }
+    }
+
+    fn edit_text_mut(&mut self) -> Option<&mut RichText> {
+        let target = self.editing.as_ref()?.target;
+        match target {
+            Target::Text(id) => self.get_mut(id).map(|e| &mut e.text),
+            Target::Cell(id, r, c) => self.get_mut(id)?.table.as_mut()?.cells.get_mut(r)?.get_mut(c),
+            Target::BoardName(_) | Target::LayerName(_) => Some(&mut self.editing.as_mut()?.buffer),
+        }
+    }
+
+    pub fn start_editing(&mut self, target: Target, is_new: bool) {
+        self.finish_editing();
+        let snapshot = match target {
+            Target::Text(_) | Target::Cell(..) => Some(self.snapshot()),
+            _ => None,
+        };
+        let buffer = match target {
+            Target::BoardName(i) => RichText::from(self.boards[i].name.as_str()),
+            Target::LayerName(id) => RichText::from(self.doc().layer(id).map_or("", |l| l.name.as_str())),
+            _ => RichText::default(),
+        };
+        if let Target::Text(id) | Target::Cell(id, ..) = target {
+            self.selected = vec![id];
+        }
+        self.editing = Some(Editing { target, caret: 0, anchor: 0, is_new, typing: None, buffer, snapshot });
+        let n = self.edit_text().map_or(0, |t| t.len());
+        let ed = self.editing.as_mut().unwrap();
+        ed.caret = n;
+        ed.anchor = if matches!(target, Target::BoardName(_) | Target::LayerName(_)) { 0 } else { n };
+    }
+
+    pub fn finish_editing(&mut self) {
+        let Some(ed) = self.editing.take() else { return };
+        match ed.target {
+            Target::Text(id) => {
+                let Some(el) = self.get(id) else { return };
+                let blank = el.text.is_blank();
+                let shape = el.shape;
+                let content = el.text.to_string();
+                if blank {
+                    self.doc_mut().elements.retain(|e| e.id != id);
+                    self.selected.retain(|s| *s != id);
+                    if !ed.is_new {
+                        self.push_undo(ed.snapshot.unwrap());
+                    }
+                    return;
+                }
+                // Markdown-style tables typed as text become real tables.
+                if shape == Shape::Text && content.contains('|') {
+                    if let Some((rows, header)) = parse_table(&content) {
+                        let el = self.get_mut(id).unwrap();
+                        let fs = (el.style.font_size * 0.8).max(14.0);
+                        el.style.font_size = fs;
+                        el.shape = Shape::Table;
+                        el.table = Some(Table::from_rows(rows, header, fs));
+                        el.text = RichText::default();
+                    }
+                }
+                self.push_undo(ed.snapshot.unwrap());
+            }
+            Target::Cell(..) => self.push_undo(ed.snapshot.unwrap()),
+            Target::BoardName(i) => {
+                if !ed.buffer.is_blank() {
+                    self.boards[i].name = ed.buffer.to_string().trim().to_string();
+                }
+            }
+            Target::LayerName(id) => {
+                if !ed.buffer.is_blank() {
+                    let name = ed.buffer.to_string().trim().to_string();
+                    if let Some(l) = self.doc_mut().layers.iter_mut().find(|l| l.id == id) {
+                        l.name = name;
+                    }
+                }
+            }
+        }
+        self.dirty = true;
+        self.update_bindings();
+    }
+
+    fn insert_text(&mut self, s: &str) {
+        let Some(ed) = &self.editing else { return };
+        let (sel, caret, typing) = (ed.sel(), ed.caret, ed.typing);
+        let Some(t) = self.edit_text_mut() else { return };
+        let mark = typing.unwrap_or_else(|| t.mark_at(if sel.is_empty() { caret } else { sel.start }));
+        t.delete(sel.clone());
+        let c = t.insert(sel.start, s, mark);
+        let ed = self.editing.as_mut().unwrap();
+        ed.caret = c;
+        ed.anchor = c;
+        self.dirty = true;
+    }
+
+    fn delete_back(&mut self, word: bool) {
+        let Some(ed) = &self.editing else { return };
+        let (mut sel, caret) = (ed.sel(), ed.caret);
+        let Some(t) = self.edit_text_mut() else { return };
+        if sel.is_empty() {
+            if caret == 0 {
+                return;
+            }
+            let start = if word { t.word_at(caret - 1).start.min(caret - 1) } else { caret - 1 };
+            sel = start..caret;
+        }
+        t.delete(sel.clone());
+        let ed = self.editing.as_mut().unwrap();
+        ed.caret = sel.start;
+        ed.anchor = sel.start;
+        ed.typing = None;
+    }
+
+    fn delete_forward(&mut self) {
+        let Some(ed) = &self.editing else { return };
+        let (mut sel, caret) = (ed.sel(), ed.caret);
+        let Some(t) = self.edit_text_mut() else { return };
+        if sel.is_empty() {
+            if caret >= t.len() {
+                return;
+            }
+            sel = caret..caret + 1;
+        }
+        t.delete(sel.clone());
+        let ed = self.editing.as_mut().unwrap();
+        ed.caret = sel.start;
+        ed.anchor = sel.start;
+    }
+
+    fn move_caret(&mut self, key: &str, extend: bool, word: bool) {
+        let Some(t) = self.edit_text() else { return };
+        let t = t.clone();
+        let ed = self.editing.as_mut().unwrap();
+        let sel = ed.sel();
+        let (line, col) = t.line_col(ed.caret);
+        let mut c = ed.caret;
+        match key {
+            "left" if !extend && !sel.is_empty() => c = sel.start,
+            "right" if !extend && !sel.is_empty() => c = sel.end,
+            "left" if word => c = t.word_at(c.saturating_sub(1)).start.min(c.saturating_sub(1)),
+            "right" if word => c = t.word_at(c + 1).end.max((c + 1).min(t.len())),
+            "left" => c = c.saturating_sub(1),
+            "right" => c = (c + 1).min(t.len()),
+            "up" => c = if line == 0 { 0 } else { t.index_at(line - 1, col) },
+            "down" => c = if line + 1 >= t.lines().len() { t.len() } else { t.index_at(line + 1, col) },
+            "home" => c = t.index_at(line, 0),
+            "end" => c = t.index_at(line, usize::MAX),
+            _ => {}
+        }
+        ed.caret = c;
+        if !extend {
+            ed.anchor = c;
+        }
+        ed.typing = None;
+    }
+
+    fn move_cell(&mut self, dr: isize, dc: isize, grow: bool) {
+        let Some(Editing { target: Target::Cell(id, r, c), .. }) = self.editing else { return };
+        let fs = self.get(id).unwrap().style.font_size;
+        let snap = self.editing.as_mut().unwrap().snapshot.take();
+        self.editing = None;
+        let t = self.get_mut(id).unwrap().table.as_mut().unwrap();
+        let (rows, cols) = (t.rows.len() as isize, t.cols.len() as isize);
+        let mut idx = r as isize * cols + c as isize;
+        if dc != 0 {
+            idx += dc;
+        } else {
+            idx += dr * cols;
+        }
+        if idx >= rows * cols && grow {
+            t.add_row(rows as usize, fs);
+        }
+        let rows = t.rows.len() as isize;
+        let idx = idx.clamp(0, rows * cols - 1);
+        let (nr, nc) = ((idx / cols) as usize, (idx % cols) as usize);
+        self.start_editing(Target::Cell(id, nr, nc), false);
+        let ed = self.editing.as_mut().unwrap();
+        ed.snapshot = snap;
+        ed.anchor = 0;
+    }
+
+    /// Where the edited text's first line starts, its font and size (world units).
+    pub fn text_frame(&self, target: Target) -> Option<(V2, &'static str, f32)> {
+        match target {
+            Target::Text(id) => {
+                let el = self.get(id)?;
+                Some(match el.shape {
+                    Shape::Code => (el.points[0] + v2(CODE_PAD, CODE_PAD), MONO_FONT, el.style.font_size),
+                    Shape::Math => (el.math_editor_rect().min + v2(12., 8.), MONO_FONT, MATH_SRC_FS),
+                    _ => (el.points[0], HAND_FONT, el.style.font_size),
+                })
+            }
+            Target::Cell(id, r, c) => {
+                let el = self.get(id)?;
+                let o = el.points[0] + el.table.as_ref()?.cell_origin(r, c) + v2(CELL_PAD_X, CELL_PAD_Y);
+                Some((o, HAND_FONT, el.style.font_size))
+            }
+            _ => None,
+        }
+    }
+
+    fn caret_at_point(&self, w: V2, window: &Window) -> Option<usize> {
+        let target = self.editing.as_ref()?.target;
+        let (origin, family, fs) = self.text_frame(target)?;
+        let t = self.edit_text()?;
+        let lines = t.lines();
+        let li = (((w.y - origin.y) / (fs * TEXT_LINE_HEIGHT)).floor().max(0.0) as usize).min(lines.len() - 1);
+        let line = &lines[li];
+        let s: String = t.slice(line.clone());
+        let run = TextRun {
+            len: s.len(),
+            font: font(family),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(SharedString::from(s.clone()), px(fs), &[run], None);
+        let byte = shaped.closest_index_for_x(px(w.x - origin.x));
+        Some(line.start + s[..byte.min(s.len())].chars().count())
+    }
+
+    /// Whether `w` lies inside the text currently being edited.
+    fn inside_edit(&self, w: V2) -> bool {
+        match self.editing.as_ref().map(|e| e.target) {
+            Some(Target::Text(id)) => self.get(id).is_some_and(|e| {
+                e.bounds().inflate(4.0).contains(w) || (e.shape == Shape::Math && e.math_editor_rect().contains(w))
+            }),
+            Some(Target::Cell(id, r, c)) => self.get(id).is_some_and(|e| {
+                let t = e.table.as_ref().unwrap();
+                let o = e.points[0] + t.cell_origin(r, c);
+                Rect { min: o, max: o + v2(t.cols[c], t.rows[r]) }.contains(w)
+            }),
+            _ => false,
+        }
+    }
+
+    fn start_text(&mut self, at: V2, code: bool) {
+        self.start_block(at, if code { Shape::Code } else { Shape::Text });
+    }
+
+    fn start_block(&mut self, at: V2, shape: Shape) {
+        let mut style = self.style;
+        if style.stroke == 0xffd43b {
+            style.stroke = 0x1e1e1e;
+        }
+        match shape {
+            Shape::Code => style.font_size = style.font_size.min(16.0),
+            Shape::Math => style.font_size = style.font_size.max(28.0),
+            _ => {}
+        }
+        let origin = if shape == Shape::Text { at - v2(0., style.font_size * 0.65) } else { at };
+        let id = self.add(shape, vec![origin], style);
+        // The new element is not part of the pre-edit snapshot, so undo removes it.
+        self.start_editing(Target::Text(id), true);
+        if let Some(ed) = &mut self.editing {
+            ed.snapshot.as_mut().unwrap().elements.retain(|e| e.id != id);
+        }
+        self.tool = Tool::Select;
+    }
+
+    fn create_table(&mut self, at: V2, table: Table) -> u64 {
+        self.begin();
+        let mut style = self.style;
+        style.font_size = style.font_size.min(18.0);
+        if style.stroke == 0xffd43b {
+            style.stroke = 0x1e1e1e;
+        }
+        let id = self.add(Shape::Table, vec![at], style);
+        self.get_mut(id).unwrap().table = Some(table);
+        self.selected = vec![id];
+        self.commit();
+        id
+    }
+
+    /// Handles text pasted while not editing: our own elements, tables, or plain text.
+    fn paste_text(&mut self, text: &str) {
+        let at = self.view().to_world(self.cursor);
+        if text == CLIP_MARKER {
+            let offset = self.clipboard.first().map_or(v2(24., 24.), |e| at - e.bounds().min);
+            self.duplicate(self.clipboard.clone(), offset);
+        } else if let Some(src) = crate::math::strip_math_delims(text) {
+            self.start_block(at, Shape::Math);
+            self.insert_text(src);
+            self.finish_editing();
+        } else if let Some((rows, header)) = parse_table(text) {
+            let fs = self.style.font_size.min(18.0);
+            self.create_table(at, Table::from_rows(rows, header, fs));
+        } else if !text.trim().is_empty() {
+            let looks_like_code = text.contains('{') || text.contains(';') || text.contains("def ");
+            self.start_text(at, looks_like_code);
+            self.insert_text(text.trim_end());
+            self.finish_editing();
+        }
+    }
+
+    // ---- pointer -------------------------------------------------------------------
+
+    pub fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.confirm_close = None;
+        let s = pv(ev.position);
+        let w = self.view().to_world(s);
+        self.cursor = s;
+
+        if ev.button == MouseButton::Left && self.inside_edit(w) {
+            if let Some(c) = self.caret_at_point(w, window) {
+                let t = self.edit_text().cloned().unwrap_or_default();
+                let ed = self.editing.as_mut().unwrap();
+                match ev.click_count {
+                    2 => {
+                        let r = t.word_at(c);
+                        (ed.anchor, ed.caret) = (r.start, r.end);
+                    }
+                    n if n >= 3 => {
+                        let (l, _) = t.line_col(c);
+                        let r = &t.lines()[l];
+                        (ed.anchor, ed.caret) = (r.start, r.end);
+                    }
+                    _ => {
+                        ed.caret = c;
+                        if !ev.modifiers.shift {
+                            ed.anchor = c;
+                        }
+                        self.drag = Drag::TextSelect;
+                    }
+                }
+                ed.typing = None;
+                cx.notify();
+                return;
+            }
+        }
+        let was_editing = self.editing.is_some();
+        self.finish_editing();
+
+        if ev.button == MouseButton::Middle || self.space_down || self.tool == Tool::Hand {
+            self.drag = Drag::Panning { last: s };
+            cx.notify();
+            return;
+        }
+        if ev.button != MouseButton::Left {
+            return;
+        }
+
+        match self.tool {
+            Tool::Hand => {}
+            Tool::Select => self.select_down(ev, w, was_editing, window),
+            Tool::Eraser => {
+                self.begin();
+                self.erasing.clear();
+                let changed = self.erase_at(w);
+                self.drag = Drag::Erasing { changed };
+            }
+            Tool::Text => self.start_text(w, false),
+            Tool::Code => self.start_text(w, true),
+            Tool::Math => self.start_block(w, Shape::Math),
+            Tool::Table => {
+                let fs = self.style.font_size.min(18.0);
+                let id = self.create_table(w, Table::new(3, 3, fs));
+                self.tool = Tool::Select;
+                self.start_editing(Target::Cell(id, 0, 0), false);
+            }
+            tool => {
+                let shape = tool.shape().unwrap();
+                self.begin();
+                let pts = if shape == Shape::Pencil { vec![w] } else { vec![w, w] };
+                let mut style = self.style;
+                if tool == Tool::Highlighter {
+                    style.width = 14.0;
+                    style.opacity = 0.45;
+                    style.roughness = 0.0;
+                } else {
+                    style.opacity = 1.0;
+                }
+                let id = self.add(shape, pts, style);
+                if shape.is_linear() {
+                    let b = self.bind_target(w, id);
+                    self.get_mut(id).unwrap().start_bind = b;
+                }
+                self.selected = vec![id];
+                self.drag = Drag::Creating { id };
+            }
+        }
+        cx.notify();
+    }
+
+    fn select_down(&mut self, ev: &MouseDownEvent, w: V2, was_editing: bool, window: &mut Window) {
+        if let Some((id, corner)) = self.handle_at(w) {
+            let original = self.get(id).unwrap().clone();
+            if original.shape.is_linear() {
+                let el = self.get_mut(id).unwrap();
+                el.start_bind = None;
+                el.end_bind = None;
+            }
+            self.begin();
+            self.drag = Drag::Resizing { id, corner, original };
+            return;
+        }
+        if let Some(id) = self.hit_test(w) {
+            let el = self.get(id).unwrap();
+            let shape = el.shape;
+            if ev.click_count >= 2 {
+                match shape {
+                    Shape::Text | Shape::Code | Shape::Math => {
+                        self.start_editing(Target::Text(id), false);
+                        if let Some(c) = self.caret_at_point(w, window) {
+                            let ed = self.editing.as_mut().unwrap();
+                            (ed.caret, ed.anchor) = (c, c);
+                        }
+                        return;
+                    }
+                    Shape::Table => {
+                        let local = w - el.points[0];
+                        if let Some((r, c)) = el.table.as_ref().unwrap().cell_at(local) {
+                            self.start_editing(Target::Cell(id, r, c), false);
+                            if let Some(ci) = self.caret_at_point(w, window) {
+                                let ed = self.editing.as_mut().unwrap();
+                                (ed.caret, ed.anchor) = (ci, ci);
+                            }
+                        }
+                        return;
+                    }
+                    s if s.is_box() => {
+                        self.start_text(el.bounds().center() - v2(el.style.font_size, 0.), false);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if ev.modifiers.shift {
+                if let Some(i) = self.selected.iter().position(|s| *s == id) {
+                    self.selected.remove(i);
+                } else {
+                    self.selected.push(id);
+                }
+            } else if !self.selected.contains(&id) {
+                self.selected = vec![id];
+            }
+            if self.selected.contains(&id) {
+                let sel = self.selected.clone();
+                // Arrows dragged away from their shapes detach.
+                for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+                    if el.start_bind.is_some_and(|b| !sel.contains(&b)) {
+                        el.start_bind = None;
+                    }
+                    if el.end_bind.is_some_and(|b| !sel.contains(&b)) {
+                        el.end_bind = None;
+                    }
+                }
+                // Labels sitting inside a moved shape travel with it.
+                let doc = self.doc();
+                let boxes: Vec<Rect> = doc
+                    .elements
+                    .iter()
+                    .filter(|e| sel.contains(&e.id) && e.shape.is_box())
+                    .map(|e| e.bounds())
+                    .collect();
+                let mut moving = sel.clone();
+                for e in &doc.elements {
+                    if e.shape == Shape::Text
+                        && !moving.contains(&e.id)
+                        && doc.is_editable(e)
+                        && boxes.iter().any(|b| b.contains_rect(&e.bounds()))
+                    {
+                        moving.push(e.id);
+                    }
+                }
+                let originals = self
+                    .doc()
+                    .elements
+                    .iter()
+                    .filter(|e| moving.contains(&e.id))
+                    .map(|e| (e.id, e.points.clone()))
+                    .collect();
+                self.begin();
+                self.drag = Drag::Moving { start: w, originals };
+            }
+        } else if ev.click_count >= 2 && !was_editing {
+            self.start_text(w, false);
+        } else {
+            if !ev.modifiers.shift {
+                self.selected.clear();
+            }
+            self.drag = Drag::Marquee { start: w, current: w };
+        }
+    }
+
+    /// Returns true if anything was modified immediately (partial erase).
+    fn erase_at(&mut self, w: V2) -> bool {
+        let tol = 9.0 / self.view().zoom;
+        let partial = self.eraser_partial;
+        let mut changed = false;
+        let mut new_strokes: Vec<Element> = Vec::new();
+        let mut remove: Vec<u64> = Vec::new();
+        let doc = self.doc();
+        let hits: Vec<u64> = doc
+            .elements
+            .iter()
+            .filter(|e| doc.is_editable(e) && e.hit(w, tol))
+            .map(|e| e.id)
+            .collect();
+        for id in hits {
+            let el = self.get(id).unwrap().clone();
+            if partial && el.shape == Shape::Pencil {
+                // Resample so sparse strokes can be cut precisely, then cut where the eraser touches.
+                let step = tol * 0.5;
+                let mut dense = vec![el.points[0]];
+                for w2 in el.points.windows(2) {
+                    let n = ((w2[1] - w2[0]).len() / step).ceil().max(1.0) as usize;
+                    for i in 1..=n {
+                        dense.push(w2[0].lerp(w2[1], i as f32 / n as f32));
+                    }
+                }
+                let mut runs: Vec<Vec<V2>> = vec![Vec::new()];
+                for p in &dense {
+                    if (*p - w).len() <= tol {
+                        if !runs.last().unwrap().is_empty() {
+                            runs.push(Vec::new());
+                        }
+                    } else {
+                        runs.last_mut().unwrap().push(*p);
+                    }
+                }
+                runs.retain(|r| r.len() >= 2);
+                remove.push(id);
+                for r in runs {
+                    let mut e = el.clone();
+                    e.points = r;
+                    new_strokes.push(e);
+                }
+                changed = true;
+            } else if !self.erasing.contains(&id) {
+                self.erasing.push(id);
+            }
+        }
+        if changed {
+            self.doc_mut().elements.retain(|e| !remove.contains(&e.id));
+            for mut e in new_strokes {
+                let d = self.doc_mut();
+                e.id = d.next_id;
+                d.next_id += 1;
+                d.elements.push(e);
+            }
+        }
+        changed
+    }
+
+    pub fn on_mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let s = pv(ev.position);
+        self.cursor = s;
+        let w = self.view().to_world(s);
+        let zoom = self.view().zoom;
+        let shift = ev.modifiers.shift;
+        match &mut self.drag {
+            Drag::None => return,
+            Drag::TextSelect => {
+                if let Some(c) = self.caret_at_point(w, window) {
+                    self.editing.as_mut().unwrap().caret = c;
+                }
+            }
+            Drag::Creating { id } => {
+                let id = *id;
+                let target = if self.get(id).is_some_and(|e| e.shape.is_linear()) {
+                    self.bind_target(w, id).filter(|t| Some(*t) != self.get(id).unwrap().start_bind)
+                } else {
+                    None
+                };
+                self.bind_hover = target;
+                let Some(el) = self.get_mut(id) else { return };
+                let p0 = el.points[0];
+                match el.shape {
+                    Shape::Pencil => {
+                        if (*el.points.last().unwrap() - w).len() > 1.0 / zoom {
+                            el.points.push(w);
+                        }
+                    }
+                    Shape::Line | Shape::Arrow => {
+                        let mut p = w;
+                        if shift {
+                            let d = w - p0;
+                            let step = std::f32::consts::PI / 12.0;
+                            let a = (d.y.atan2(d.x) / step).round() * step;
+                            p = p0 + v2(a.cos(), a.sin()) * d.len();
+                        }
+                        el.points[1] = p;
+                    }
+                    _ => {
+                        let mut p = w;
+                        if shift {
+                            let d = w - p0;
+                            let m = d.x.abs().max(d.y.abs());
+                            p = p0 + v2(m.copysign(d.x), m.copysign(d.y));
+                        }
+                        el.points[1] = p;
+                    }
+                }
+                let el = self.get_mut(id).unwrap();
+                el.end_bind = target;
+                if el.start_bind.is_some() || target.is_some() {
+                    self.update_bindings();
+                }
+            }
+            Drag::Moving { start, originals } => {
+                let d = w - *start;
+                let moves: Vec<(u64, Vec<V2>)> = originals
+                    .iter()
+                    .map(|(id, pts)| (*id, pts.iter().map(|p| *p + d).collect()))
+                    .collect();
+                for (id, pts) in moves {
+                    if let Some(el) = self.get_mut(id) {
+                        el.points = pts;
+                    }
+                }
+                self.update_bindings();
+            }
+            Drag::Resizing { id, corner, original } => {
+                let (id, c, original) = (*id, *corner, original.clone());
+                let from = original.bounds();
+                let opp = from.corners()[(c + 2) % 4];
+                let left = c == 0 || c == 3;
+                let top = c == 0 || c == 1;
+                let Some(el) = self.get_mut(id) else { return };
+                match el.shape {
+                    Shape::Text | Shape::Code | Shape::Math => {
+                        let scale = ((w.y - opp.y).abs() / from.size().y.max(1.0)).max(0.2);
+                        el.style.font_size = (original.style.font_size * scale).max(4.0);
+                        el.measured = V2::default();
+                        el.measured_key = 0;
+                        let sz = from.size() * scale;
+                        el.points[0] =
+                            v2(if left { opp.x - sz.x } else { opp.x }, if top { opp.y - sz.y } else { opp.y });
+                    }
+                    Shape::Table => {
+                        let ot = original.table.as_ref().unwrap();
+                        let sx = ((w.x - opp.x).abs() / from.size().x.max(1.0)).max(0.2);
+                        let sy = ((w.y - opp.y).abs() / from.size().y.max(1.0)).max(0.2);
+                        let t = el.table.as_mut().unwrap();
+                        t.cols = ot.cols.iter().map(|c| c * sx).collect();
+                        t.rows = ot.rows.iter().map(|r| r * sy).collect();
+                        let sz = t.size();
+                        el.points[0] =
+                            v2(if left { opp.x - sz.x } else { opp.x }, if top { opp.y - sz.y } else { opp.y });
+                    }
+                    _ => {
+                        let a = v2(if left { w.x } else { opp.x }, if top { w.y } else { opp.y });
+                        let b = v2(if left { opp.x } else { w.x }, if top { opp.y } else { w.y });
+                        el.remap(&original.points, from, a, b);
+                    }
+                }
+                self.update_bindings();
+            }
+            Drag::Marquee { start, current } => {
+                *current = w;
+                let r = Rect::from_points(*start, w);
+                let doc = self.doc();
+                self.selected = doc
+                    .elements
+                    .iter()
+                    .filter(|e| doc.is_editable(e) && r.contains_rect(&e.bounds()))
+                    .map(|e| e.id)
+                    .collect();
+            }
+            Drag::Panning { last } => {
+                let d = (s - *last) * (1.0 / zoom);
+                *last = s;
+                let mut v = self.view();
+                v.pan = v.pan + d;
+                self.set_view(v);
+            }
+            Drag::Erasing { changed } => {
+                let was = *changed;
+                let now = self.erase_at(w);
+                self.drag = Drag::Erasing { changed: was || now };
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn on_mouse_up(&mut self, cx: &mut Context<Self>) {
+        self.bind_hover = None;
+        match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::None => return,
+            Drag::TextSelect | Drag::Marquee { .. } => {}
+            Drag::Panning { .. } => self.dirty = true,
+            Drag::Creating { id } => {
+                let zoom = self.view().zoom;
+                let tiny = self.get(id).is_some_and(|e| {
+                    let sz = e.bounds().size() * zoom;
+                    e.shape != Shape::Pencil && sz.x < 3.0 && sz.y < 3.0
+                });
+                if tiny {
+                    self.doc_mut().elements.retain(|e| e.id != id);
+                    self.selected.clear();
+                    self.pending = None;
+                } else {
+                    self.commit();
+                }
+                if matches!(self.tool, Tool::Pencil | Tool::Highlighter) {
+                    self.selected.clear();
+                } else {
+                    self.tool = Tool::Select;
+                }
+            }
+            Drag::Moving { originals, .. } => {
+                let changed = originals
+                    .iter()
+                    .any(|(id, pts)| self.get(*id).is_some_and(|e| e.points != *pts));
+                if changed { self.commit() } else { self.pending = None }
+            }
+            Drag::Resizing { .. } => self.commit(),
+            Drag::Erasing { changed } => {
+                let erasing = std::mem::take(&mut self.erasing);
+                self.doc_mut().elements.retain(|e| !erasing.contains(&e.id));
+                self.selected.retain(|id| !erasing.contains(id));
+                if changed || !erasing.is_empty() { self.commit() } else { self.pending = None }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn on_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        let d = pv(ev.delta.pixel_delta(px(20.)));
+        if ev.modifiers.control || ev.modifiers.platform {
+            self.zoom_at(pv(ev.position), (d.y * 0.01).exp());
+        } else {
+            let mut v = self.view();
+            v.pan = v.pan + d * (1.0 / v.zoom);
+            self.set_view(v);
+        }
+        cx.notify();
+    }
+
+    // ---- keyboard --------------------------------------------------------------------
+
+    pub fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let m = k.modifiers;
+        let cmd = m.platform || m.control;
+        let key = k.key.as_str();
+
+        if let Some(ed) = &self.editing {
+            let target = ed.target;
+            let is_code = matches!(target, Target::Text(id) if self.get(id).is_some_and(|e| e.shape == Shape::Code));
+            let is_name = matches!(target, Target::BoardName(_) | Target::LayerName(_));
+            match key {
+                "escape" => self.finish_editing(),
+                "enter" if is_name || cmd => self.finish_editing(),
+                "enter" if matches!(target, Target::Cell(..)) && !m.shift => self.move_cell(1, 0, true),
+                "enter" => {
+                    let indent = if is_code {
+                        let t = self.edit_text().unwrap();
+                        let (l, _) = t.line_col(ed.caret);
+                        let line = t.slice(t.lines()[l].clone());
+                        line.chars().take_while(|c| *c == ' ').collect::<String>()
+                    } else {
+                        String::new()
+                    };
+                    self.insert_text(&format!("\n{indent}"));
+                }
+                "tab" if matches!(target, Target::Cell(..)) => {
+                    self.move_cell(0, if m.shift { -1 } else { 1 }, !m.shift)
+                }
+                "tab" if is_code => self.insert_text("    "),
+                "backspace" => self.delete_back(m.alt || cmd),
+                "delete" => self.delete_forward(),
+                "left" | "right" | "up" | "down" | "home" | "end" => self.move_caret(key, m.shift, m.alt),
+                "a" if cmd => {
+                    let n = self.edit_text().map_or(0, |t| t.len());
+                    let ed = self.editing.as_mut().unwrap();
+                    (ed.anchor, ed.caret) = (0, n);
+                }
+                "b" if cmd => {
+                    let bold = !self.current_mark().unwrap_or_default().bold;
+                    self.apply_mark(|mk| mk.bold = bold);
+                }
+                "h" if cmd && m.shift => {
+                    let on = self.current_mark().unwrap_or_default().highlight.is_none();
+                    self.apply_mark(|mk| mk.highlight = on.then_some(0xffec99));
+                }
+                "c" | "x" if cmd => {
+                    let sel = ed.sel();
+                    if let Some(t) = self.edit_text() {
+                        if !sel.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(t.slice(sel)));
+                            if key == "x" {
+                                self.delete_back(false);
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(target_family = "wasm"))]
+                "v" if cmd => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                        self.insert_text(&text);
+                    }
+                }
+                "z" if cmd => {
+                    self.finish_editing();
+                    self.undo();
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if cmd {
+            match key {
+                "z" if m.shift => self.redo(),
+                "z" => self.undo(),
+                "y" => self.redo(),
+                "a" => {
+                    let doc = self.doc();
+                    self.selected = doc.elements.iter().filter(|e| doc.is_editable(e)).map(|e| e.id).collect()
+                }
+                "d" => self.duplicate(self.selected_elements(), v2(12., 12.)),
+                "c" | "x" if !self.selected.is_empty() => {
+                    self.clipboard = self.selected_elements();
+                    cx.write_to_clipboard(ClipboardItem::new_string(CLIP_MARKER.to_string()));
+                    if key == "x" {
+                        self.delete_selected();
+                    }
+                }
+                #[cfg(not(target_family = "wasm"))]
+                "v" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                        self.paste_text(&text);
+                    }
+                }
+                "b" => {
+                    let bold = !self
+                        .selected_elements()
+                        .first()
+                        .is_some_and(|e| e.text.marks.first().is_some_and(|m| m.bold));
+                    self.apply_mark(|mk| mk.bold = bold);
+                }
+                "s" if m.shift => self.backup_all(cx),
+                "s" => self.save_board_file(cx),
+                "o" => self.open_board_file(cx),
+                "e" if m.shift => self.export_image(true, _window, cx),
+                "0" => self.reset_zoom(),
+                "=" | "+" => self.zoom_center(1.2),
+                "-" => self.zoom_center(1.0 / 1.2),
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        let nudge = if m.shift { 10.0 } else { 1.0 };
+        let digit_tool = key.parse::<usize>().ok().and_then(|d| match d {
+            0 => Some(Tool::Eraser),
+            d => Tool::ALL.get(d).copied(),
+        });
+        match key {
+            "space" => self.space_down = true,
+            "delete" | "backspace" => self.delete_selected(),
+            "escape" => {
+                self.selected.clear();
+                self.set_tool(Tool::Select);
+            }
+            "enter" => {
+                if let [id] = self.selected.as_slice() {
+                    let id = *id;
+                    match self.get(id).map(|e| e.shape) {
+                        Some(Shape::Text | Shape::Code | Shape::Math) => self.start_editing(Target::Text(id), false),
+                        Some(Shape::Table) => self.start_editing(Target::Cell(id, 0, 0), false),
+                        _ => {}
+                    }
+                }
+            }
+            "left" | "right" | "up" | "down" if !self.selected.is_empty() => {
+                let d = match key {
+                    "left" => v2(-nudge, 0.),
+                    "right" => v2(nudge, 0.),
+                    "up" => v2(0., -nudge),
+                    _ => v2(0., nudge),
+                };
+                self.begin();
+                let sel = self.selected.clone();
+                for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+                    el.translate(d);
+                }
+                self.commit();
+            }
+            _ => match Tool::from_key(key).or(digit_tool) {
+                Some(t) => self.set_tool(t),
+                None => return,
+            },
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub fn on_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" {
+            self.space_down = false;
+            cx.notify();
+        }
+    }
+}
+
+// ---- platform text input (typing, IME, paste) ---------------------------------------------
+
+impl EntityInputHandler for Whiteboard {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let t = self.edit_text()?;
+        let r = t.utf16_to_char(range.start)..t.utf16_to_char(range.end);
+        *adjusted = Some(t.char_to_utf16(r.start)..t.char_to_utf16(r.end));
+        Some(t.slice(r))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let ed = self.editing.as_ref()?;
+        let t = self.edit_text()?;
+        let sel = ed.sel();
+        Some(UTF16Selection {
+            range: t.char_to_utf16(sel.start)..t.char_to_utf16(sel.end),
+            reversed: ed.caret < ed.anchor,
+        })
+    }
+
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editing.is_none() || text == "\n" || text == "\r" {
+            return;
+        }
+        if let Some(r) = range {
+            let t = self.edit_text().unwrap();
+            let (a, b) = (t.utf16_to_char(r.start), t.utf16_to_char(r.end));
+            let ed = self.editing.as_mut().unwrap();
+            (ed.anchor, ed.caret) = (a, b);
+        }
+        self.insert_text(text);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace_text_in_range(range, new_text, window, cx);
+    }
+
+    fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = item.text() else { return };
+        if self.editing.is_some() {
+            let is_name = matches!(self.editing.as_ref().unwrap().target, Target::BoardName(_) | Target::LayerName(_));
+            self.insert_text(if is_name { text.lines().next().unwrap_or("") } else { &text });
+        } else {
+            self.paste_text(&text);
+        }
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        _element_bounds: gpui::Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.editing.is_some()
+    }
+}

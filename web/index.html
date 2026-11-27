@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ex-concept · GPUI whiteboard</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center;
+      font: 14px system-ui, sans-serif; color: #8b8b9a; }
+  </style>
+</head>
+<body>
+  <div id="loading">Loading GPUI…</div>
+  <script type="module">
+    import init from "./pkg/ex-concept.js";
+    await init();
+    document.getElementById("loading")?.remove();
+  </script>
+</body>
+</html>
