@@ -316,7 +316,8 @@ pub fn export(
                 }
             }
         }
-        for (segs, color, width) in [(&d.hachure, d.hachure_color, d.hachure_width), (&d.stroke, d.stroke_color, d.stroke_width)] {
+        let strokes: Vec<Seg> = d.stroke.iter().chain(&d.stroke_detail).copied().collect();
+        for (segs, color, width) in [(&d.hachure, d.hachure_color, d.hachure_width), (&strokes, d.stroke_color, d.stroke_width)] {
             if !segs.is_empty() {
                 let _ = writeln!(
                     w.out,

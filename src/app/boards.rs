@@ -49,7 +49,7 @@ impl Whiteboard {
 
     pub fn perf_board(&mut self) {
         self.leave_board();
-        let doc = crate::content::demo::perf_board(2000);
+        let doc = crate::content::demo::perf_board(10_000);
         self.last_version.insert(doc.uid.clone(), web::now_ms());
         self.boards.push(doc);
         self.active = self.boards.len() - 1;

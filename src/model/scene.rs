@@ -713,15 +713,24 @@ impl Doc {
     }
 
     pub fn paint_order(&self) -> Vec<usize> {
-        let mut idx: Vec<usize> = (0..self.elements.len())
-            .filter(|i| self.layer(self.elements[*i].layer).is_none_or(|l| l.visible))
-            .collect();
-        let rank: std::collections::HashMap<u32, usize> = self.layers.iter().enumerate().map(|(i, l)| (l.id, i)).collect();
-        idx.sort_by_key(|i| {
-            let e = &self.elements[*i];
-            (rank.get(&e.layer).copied().unwrap_or(0), e.shape != Shape::Frame)
-        });
-        idx
+        let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); self.layers.len().max(1) * 2];
+        let mut last: Option<(u32, Option<usize>)> = None;
+        for (i, e) in self.elements.iter().enumerate() {
+            let rank = match last {
+                Some((id, rank)) if id == e.layer => rank,
+                _ => {
+                    let rank = self.layers.iter().position(|l| l.id == e.layer);
+                    last = Some((e.layer, rank));
+                    rank
+                }
+            };
+            if rank.is_some_and(|r| !self.layers[r].visible) {
+                continue;
+            }
+            let bucket = rank.unwrap_or(0) * 2 + usize::from(e.shape != Shape::Frame);
+            buckets[bucket].push(i);
+        }
+        buckets.concat()
     }
 
     pub fn is_editable(&self, el: &Element) -> bool {

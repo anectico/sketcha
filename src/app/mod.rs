@@ -131,6 +131,7 @@ pub struct Preview {
 }
 
 const VERSION_EVERY_MS: f64 = 120_000.0;
+const SAVE_AT_LEAST_EVERY_MS: f64 = 5_000.0;
 
 pub fn render_image(d: &Decoded) -> Option<Arc<RenderImage>> {
     let mut buf = d.rgba.clone();
@@ -159,10 +160,13 @@ pub struct Whiteboard {
     pub space_down: bool,
     cursor: V2,
     pub bind_hover: Option<u64>,
-    pub cache: HashMap<u64, (u64, Rc<Drawable>)>,
+    pub cache: crate::model::hash::FastMap<u64, (u64, Rc<Drawable>)>,
+    pub bitmaps: Rc<std::cell::RefCell<crate::render::raster::BitmapCache>>,
     pub math: HashMap<u64, (u64, Rc<MathLayout>)>,
     pub confirm_close: Option<usize>,
     pub dirty: bool,
+    dirty_since: Option<f64>,
+    last_view_key: Option<(u32, u32, u32, usize)>,
     pub saved_ok: bool,
     pub viewport: V2,
     pub side: Option<Side>,
@@ -267,8 +271,10 @@ impl Whiteboard {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let job = this.update(cx, |this, cx| {
                     this.version_tick(cx);
-                    if this.loaded && this.dirty && !this.saving && this.preview.is_none() {
+                    if this.loaded && this.dirty && !this.saving && this.preview.is_none() && this.save_due() {
                         this.dirty = false;
+                        this.dirty_since = None;
+                        cx.notify();
                         this.saving = true;
                         Some(storage::serialize(&this.boards, this.active, this.dark))
                     } else {
@@ -320,10 +326,13 @@ impl Whiteboard {
             space_down: false,
             cursor: v2(400., 300.),
             bind_hover: None,
-            cache: HashMap::new(),
+            cache: Default::default(),
+            bitmaps: Default::default(),
             math: HashMap::new(),
             confirm_close: None,
             dirty: false,
+            dirty_since: None,
+            last_view_key: None,
             saved_ok: true,
             viewport: v2(1200., 800.),
             side: Some(Side::Layers),
@@ -384,6 +393,16 @@ impl Whiteboard {
 
     pub fn save(&mut self) {
         self.dirty = true;
+    }
+
+    fn save_due(&mut self) -> bool {
+        let now = web::now_ms();
+        let since = *self.dirty_since.get_or_insert(now);
+        let view = self.view();
+        let view_key = (view.pan.x.to_bits(), view.pan.y.to_bits(), view.zoom.to_bits(), self.active);
+        let moving = self.last_view_key.replace(view_key) != Some(view_key);
+        let busy = moving || !matches!(self.drag, Drag::None);
+        !busy || now - since >= SAVE_AT_LEAST_EVERY_MS
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {

@@ -11,13 +11,18 @@ pub enum Seg {
 #[derive(Default)]
 pub struct Drawable {
     pub stroke: Vec<Seg>,
+    pub stroke_detail: Vec<Seg>,
+    pub extent: f32,
     pub stroke_width: f32,
     pub stroke_color: u32,
     pub solids: Vec<(Vec<V2>, u32)>,
     pub hachure: Vec<Seg>,
     pub hachure_color: u32,
     pub hachure_width: f32,
+    pub hachure_gap: f32,
+    pub hachure_area: Vec<Vec<V2>>,
     pub ribbons: Vec<(Vec<V2>, u32)>,
+    pub screen: std::cell::RefCell<Option<crate::render::paint::ScreenPaths>>,
 }
 
 pub fn pressure_outline(pts: &[V2], pressures: &[f32], width: f32) -> Vec<V2> {
@@ -93,6 +98,12 @@ impl Rng {
 }
 
 pub fn rough_line(out: &mut Vec<Seg>, a: V2, b: V2, roughness: f32, passes: u32, rng: &mut Rng) {
+    let mut detail = Vec::new();
+    rough_line_split(out, &mut detail, a, b, roughness, passes, rng);
+    out.append(&mut detail);
+}
+
+fn rough_line_split(out: &mut Vec<Seg>, detail: &mut Vec<Seg>, a: V2, b: V2, roughness: f32, passes: u32, rng: &mut Rng) {
     let len = (b - a).len();
     if roughness <= 0.0 || len < 1.0 {
         out.push(Seg::Move(a));
@@ -107,25 +118,26 @@ pub fn rough_line(out: &mut Vec<Seg>, a: V2, b: V2, roughness: f32, passes: u32,
         let e = b + rng.jitter(o);
         let bow = rng.range(-1.0, 1.0) * roughness * (0.6 + len * 0.012);
         let ctrl = s.lerp(e, rng.range(0.4, 0.6)) + normal * bow;
-        out.push(Seg::Move(s));
-        out.push(Seg::Quad { ctrl, to: e });
+        let target = if pass == 0 { &mut *out } else { &mut *detail };
+        target.push(Seg::Move(s));
+        target.push(Seg::Quad { ctrl, to: e });
     }
 }
 
-fn rough_polygon(out: &mut Vec<Seg>, pts: &[V2], roughness: f32, rng: &mut Rng) {
+fn rough_polygon(out: &mut Vec<Seg>, detail: &mut Vec<Seg>, pts: &[V2], roughness: f32, rng: &mut Rng) {
     for i in 0..pts.len() {
-        rough_line(out, pts[i], pts[(i + 1) % pts.len()], roughness, 2, rng);
+        rough_line_split(out, detail, pts[i], pts[(i + 1) % pts.len()], roughness, 2, rng);
     }
 }
 
-fn rough_rounded_rect(out: &mut Vec<Seg>, min: V2, max: V2, r: f32, roughness: f32, rng: &mut Rng) {
+fn rough_rounded_rect(strokes: [&mut Vec<Seg>; 2], min: V2, max: V2, r: f32, roughness: f32, rng: &mut Rng) {
     let corners = [
         (v2(min.x + r, min.y + r), PI),
         (v2(max.x - r, min.y + r), -FRAC_PI_2),
         (v2(max.x - r, max.y - r), 0.0),
         (v2(min.x + r, max.y - r), FRAC_PI_2),
     ];
-    for pass in 0..2 {
+    for (pass, out) in strokes.into_iter().enumerate() {
         let j = roughness * (0.6 + pass as f32 * 0.5);
         for (i, (c, start)) in corners.iter().enumerate() {
             let p = |a: f32| *c + v2(a.cos(), a.sin()) * r;
@@ -162,10 +174,10 @@ fn smooth(out: &mut Vec<Seg>, pts: &[V2]) {
     out.push(Seg::Line(pts[pts.len() - 1]));
 }
 
-fn rough_ellipse(out: &mut Vec<Seg>, c: V2, r: V2, roughness: f32, rng: &mut Rng) {
+fn rough_ellipse(strokes: [&mut Vec<Seg>; 2], c: V2, r: V2, roughness: f32, rng: &mut Rng) {
     let perimeter = TAU * ((r.x * r.x + r.y * r.y) * 0.5).sqrt();
     let n = ((perimeter / 12.0) as usize).clamp(12, 64);
-    for pass in 0..2 {
+    for (pass, out) in strokes.into_iter().enumerate() {
         let start = rng.range(0.0, TAU);
         let overshoot = if roughness > 0.0 { rng.range(0.15, 0.5) * roughness.min(1.5) } else { 0.0 };
         let scale = 1.0 + rng.range(-0.04, 0.04) * roughness;
@@ -266,6 +278,7 @@ pub fn generate(el: &Element) -> Drawable {
         stroke_width: el.style.width,
         stroke_color: el.style.stroke,
         hachure_width: (el.style.width * 0.5).max(1.0),
+        extent: el.bounds().size().x.max(el.bounds().size().y),
         ..Default::default()
     };
     let mut rng = Rng::new(el.seed);
@@ -282,6 +295,8 @@ pub fn generate(el: &Element) -> Drawable {
             if el.style.fill_style == FillStyle::CrossHatch {
                 angles.push(0.855);
             }
+            d.hachure_gap = gap / angles.len() as f32;
+            d.hachure_area.push(poly.clone());
             for a in angles {
                 for (p, q) in hachure_lines(&poly, gap, a) {
                     rough_line(&mut d.hachure, p, q, r * 0.6, 1, rng);
@@ -310,22 +325,22 @@ pub fn generate(el: &Element) -> Drawable {
 
     match el.shape {
         Shape::Rectangle if el.style.rounded => {
-            rough_rounded_rect(&mut d.stroke, b.min, b.max, el.corner_radius(), r, &mut rng)
+            rough_rounded_rect([&mut d.stroke, &mut d.stroke_detail], b.min, b.max, el.corner_radius(), r, &mut rng)
         }
         Shape::Rectangle | Shape::Diamond => {
-            rough_polygon(&mut d.stroke, &el.polygon().unwrap(), r, &mut rng);
+            rough_polygon(&mut d.stroke, &mut d.stroke_detail, &el.polygon().unwrap(), r, &mut rng);
         }
-        Shape::Ellipse => rough_ellipse(&mut d.stroke, b.center(), b.size() * 0.5, r, &mut rng),
+        Shape::Ellipse => rough_ellipse([&mut d.stroke, &mut d.stroke_detail], b.center(), b.size() * 0.5, r, &mut rng),
         Shape::Line | Shape::Arrow => {
             if let [only] = el.points[..] {
-                rough_line(&mut d.stroke, only, only, r, 2, &mut rng);
+                rough_line_split(&mut d.stroke, &mut d.stroke_detail, only, only, r, 2, &mut rng);
             }
             for seg in el.points.windows(2) {
-                rough_line(&mut d.stroke, seg[0], seg[1], r, 2, &mut rng);
+                rough_line_split(&mut d.stroke, &mut d.stroke_detail, seg[0], seg[1], r, 2, &mut rng);
             }
             if let Some((tail, tip, len)) = arrow_tip(el).filter(|_| el.shape == Shape::Arrow) {
                 for wing in arrowhead(tip, tail, len, el.style.width, el.style.arrowhead) {
-                    rough_line(&mut d.stroke, tip, wing, r * 0.5, 2, &mut rng);
+                    rough_line_split(&mut d.stroke, &mut d.stroke_detail, tip, wing, r * 0.5, 2, &mut rng);
                 }
             }
         }
@@ -347,7 +362,7 @@ pub fn generate(el: &Element) -> Drawable {
         }
         Shape::Table => {
             let t = el.table.as_ref().unwrap();
-            rough_polygon(&mut d.stroke, &b.corners(), r, &mut rng);
+            rough_polygon(&mut d.stroke, &mut d.stroke_detail, &b.corners(), r, &mut rng);
             let mut y = b.min.y;
             for h in &t.rows[..t.rows.len() - 1] {
                 y += h;

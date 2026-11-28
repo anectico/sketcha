@@ -27,7 +27,7 @@ fn color(c: u32) -> Hsla {
 fn ink_a(c: u32, a: f32) -> Hsla {
     paint::color_a(theme::canvas(c), a)
 }
-use std::collections::hash_map::DefaultHasher;
+use crate::model::hash::FastHasher as DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -50,7 +50,7 @@ fn hash_f32s<H: Hasher>(h: &mut H, v: &[f32]) {
 }
 
 fn drawable_key(el: &Element) -> u64 {
-    let mut h = DefaultHasher::new();
+    let mut h = DefaultHasher::default();
     el.shape.hash(&mut h);
     el.seed.hash(&mut h);
     for p in &el.points {
@@ -301,7 +301,7 @@ impl Whiteboard {
             if !matches!(el.shape, Shape::Text | Shape::Code | Shape::Math | Shape::Table) {
                 continue;
             }
-            let mut h = DefaultHasher::new();
+            let mut h = DefaultHasher::default();
             el.shape.hash(&mut h);
             el.style.font_size.to_bits().hash(&mut h);
             text_key(&mut h, &el.text);
@@ -362,7 +362,8 @@ impl Whiteboard {
         for i in order {
             let el = &self.boards[self.active].elements[i];
             let b = el.bounds();
-            if !vp.intersects(&rough::ink_bounds(el).inflate(el.style.width)) {
+            let ink = rough::ink_bounds(el);
+            if !vp.intersects(&ink.inflate(el.style.width)) {
                 continue;
             }
             let key = drawable_key(el);
@@ -395,11 +396,12 @@ impl Whiteboard {
             let no_stroke = presenting && el.shape == Shape::Frame;
             let texts = if editing_id == Some(el.id) { Vec::new() } else { paint::element_texts(el) };
             let code_box = (el.shape == Shape::Code).then_some(b);
-            items.push(PaintItem { drawable, alpha, code_box, math, image, texts, no_stroke });
+            let bitmap = el.shape != Shape::Frame;
+            items.push(PaintItem { id: el.id, ink, bitmap, drawable, alpha, code_box, math, image, texts, no_stroke });
         }
         self.want_images = want;
         if self.cache.len() > self.doc().elements.len() * 2 + 64 {
-            let ids: std::collections::HashSet<u64> = self.doc().elements.iter().map(|e| e.id).collect();
+            let ids: std::collections::HashSet<u64, std::hash::BuildHasherDefault<DefaultHasher>> = self.doc().elements.iter().map(|e| e.id).collect();
             self.cache.retain(|id, _| ids.contains(id));
         }
 
@@ -441,6 +443,7 @@ impl Whiteboard {
             edit_cell,
             guides: self.guides.clone(),
             mask: self.present_rect(),
+            bitmaps: Some(self.bitmaps.clone()),
         }
     }
 

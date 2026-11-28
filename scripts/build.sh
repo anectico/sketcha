@@ -14,7 +14,7 @@ if [[ "$PROFILE" == release ]]; then
   OPT=./.tools/bin/wasm-opt
   [[ -x "$OPT" ]] || OPT=$(command -v wasm-opt || true)
   if [[ -n "$OPT" ]]; then
-    "$OPT" -Oz --strip-debug --strip-producers -o "$WASM.opt" "$WASM" && mv "$WASM.opt" "$WASM"
+    "$OPT" -O3 --strip-debug --strip-producers -o "$WASM.opt" "$WASM" && mv "$WASM.opt" "$WASM"
   else
     echo "note: install wasm-opt (cargo install wasm-opt --root .tools) for a smaller build"
   fi

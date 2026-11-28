@@ -124,9 +124,10 @@ pub fn perf_board(n: usize) -> Doc {
     let mut rng = Rng::new(42);
     let fills = [None, Some(0xffc9c9), Some(0xb2f2bb), Some(0xa5d8ff), Some(0xffec99)];
     let strokes = [0x1e1e1e, 0xe03131, 0x2f9e44, 0x1971c2, 0xf08c00];
+    let spread = (n as f32 / 2000.0).sqrt().max(1.0);
     for i in 0..n {
-        let x = rng.range(0., 6000.);
-        let y = rng.range(0., 3600.);
+        let x = rng.range(0., 6000. * spread);
+        let y = rng.range(0., 3600. * spread);
         let w = rng.range(40., 160.);
         let h = rng.range(40., 120.);
         let style = Style {

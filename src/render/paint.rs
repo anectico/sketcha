@@ -3,10 +3,11 @@ use crate::math::{MFont, MathLayout};
 use crate::render::rough::{Drawable, Seg};
 use crate::model::scene::{Element, FillStyle, Paper, Rect, Shape, Tool, V2, v2};
 use crate::model::text::{CODE_BG, CODE_FG, RichText, highlight_code_line};
+use crate::render::raster::RasterPass;
 use crate::render::theme;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, FillOptions, FillRule, Font, FontStyle, FontWeight, Hsla, LineCap,
-    LineJoin, PathBuilder, PathStyle, Pixels, Point, RenderImage, SharedString, StrokeOptions, TextAlign,
+    LineJoin, Path, PathBuilder, PathStyle, Pixels, Point, RenderImage, SharedString, StrokeOptions, TextAlign,
     TextRun, Window, canvas, font, point, prelude::*, px, quad, rgb, size,
 };
 use std::sync::Arc;
@@ -52,7 +53,7 @@ pub fn color_a(c: u32, a: f32) -> Hsla {
     h
 }
 
-fn ink(c: u32, a: f32) -> Hsla {
+pub(crate) fn ink(c: u32, a: f32) -> Hsla {
     color_a(theme::canvas(c), a)
 }
 
@@ -71,6 +72,9 @@ pub struct ImagePaint {
 }
 
 pub struct PaintItem {
+    pub id: u64,
+    pub ink: Rect,
+    pub bitmap: bool,
     pub drawable: Rc<Drawable>,
     pub alpha: f32,
     pub code_box: Option<Rect>,
@@ -140,6 +144,7 @@ pub struct Frame {
     pub edit_cell: Option<Rect>,
     pub guides: Vec<(V2, V2)>,
     pub mask: Option<Rect>,
+    pub bitmaps: Option<Rc<std::cell::RefCell<crate::render::raster::BitmapCache>>>,
 }
 
 pub fn stroke_options(width: f32) -> PathStyle {
@@ -151,20 +156,153 @@ pub fn stroke_options(width: f32) -> PathStyle {
     })
 }
 
-fn paint_segs(segs: &[Seg], view: &View, width: f32, c: Hsla, window: &mut Window) {
-    if segs.is_empty() {
-        return;
-    }
-    let mut b = PathBuilder::stroke(px(width)).with_style(stroke_options(width));
+fn segs_paths(segs: &[Seg], view: &View, width: f32) -> Vec<Path> {
+    let r = width * 0.5;
+    let mut b = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
+    let mut any = false;
+    let mut chain: Vec<(V2, V2, V2)> = Vec::new();
+    let mut at = v2(0., 0.);
     for seg in segs {
         match *seg {
-            Seg::Move(p) => b.move_to(spx(view, p)),
-            Seg::Line(p) => b.line_to(spx(view, p)),
-            Seg::Quad { ctrl, to } => b.curve_to(spx(view, to), spx(view, ctrl)),
+            Seg::Move(p) => {
+                any |= outline_chain(&mut b, &chain, r);
+                chain.clear();
+                at = view.to_screen(p);
+            }
+            Seg::Line(p) => push_piece(&mut chain, &mut at, None, view.to_screen(p)),
+            Seg::Quad { ctrl, to } => push_piece(&mut chain, &mut at, Some(view.to_screen(ctrl)), view.to_screen(to)),
         }
     }
-    if let Ok(path) = b.build() {
-        window.paint_path(path, c);
+    any |= outline_chain(&mut b, &chain, r);
+    if !any {
+        return Vec::new();
+    }
+    b.build().ok().into_iter().collect()
+}
+
+fn push_piece(chain: &mut Vec<(V2, V2, V2)>, at: &mut V2, ctrl: Option<V2>, to: V2) {
+    let short = |a: V2, b: V2| (b - a).len() < MIN_PIECE_PX;
+    match chain.last_mut() {
+        Some(last) if short(last.0, last.2) && short(*at, to) => {
+            last.2 = to;
+            last.1 = (last.0 + to) * 0.5;
+        }
+        _ => chain.push((*at, ctrl.unwrap_or((*at + to) * 0.5), to)),
+    }
+    *at = to;
+}
+
+struct Offset {
+    start: V2,
+    end: V2,
+    ctrl: V2,
+    n0: V2,
+    n2: V2,
+    k: V2,
+    t0: V2,
+    t2: V2,
+}
+
+fn unit(d: V2) -> Option<V2> {
+    (d.len() > 1e-3).then(|| d.norm())
+}
+
+fn offset(&(p0, c, p2): &(V2, V2, V2), r: f32) -> Option<Offset> {
+    let t0 = unit(c - p0).or_else(|| unit(p2 - p0))?;
+    let t2 = unit(p2 - c).or_else(|| unit(p2 - p0))?;
+    let (n0, n2) = (t0.perp(), t2.perp());
+    let bis = unit(n0 + n2).unwrap_or(n0);
+    let k = bis * (r / (bis.x * n0.x + bis.y * n0.y).max(0.35));
+    Some(Offset { start: p0, end: p2, ctrl: c, n0, n2, k, t0, t2 })
+}
+
+fn outline_chain(b: &mut PathBuilder, chain: &[(V2, V2, V2)], r: f32) -> bool {
+    let pt = |v: V2| point(px(v.x), px(v.y));
+    let segs: Vec<Offset> = chain.iter().filter_map(|s| offset(s, r)).collect();
+    let (Some(first), Some(last)) = (segs.first(), segs.last()) else {
+        let Some(&(p, _, _)) = chain.first() else { return false };
+        b.move_to(pt(p + v2(r, 0.)));
+        b.curve_to(pt(p + v2(0., r)), pt(p + v2(r, r)));
+        b.curve_to(pt(p - v2(r, 0.)), pt(p + v2(-r, r)));
+        b.curve_to(pt(p - v2(0., r)), pt(p - v2(r, r)));
+        b.curve_to(pt(p + v2(r, 0.)), pt(p + v2(r, -r)));
+        b.close();
+        return true;
+    };
+    b.move_to(pt(first.start + first.n0 * r));
+    let mut cur = first.start + first.n0 * r;
+    for s in &segs {
+        let from = s.start + s.n0 * r;
+        if (from - cur).len() > 1e-3 {
+            b.line_to(pt(from));
+        }
+        cur = s.end + s.n2 * r;
+        b.curve_to(pt(cur), pt(s.ctrl + s.k));
+    }
+    let (e, n, t) = (last.end, last.n2, last.t2);
+    b.curve_to(pt(e + t * r), pt(e + (n + t) * r));
+    b.curve_to(pt(e - n * r), pt(e + (t - n) * r));
+    cur = e - n * r;
+    for s in segs.iter().rev() {
+        let from = s.end - s.n2 * r;
+        if (from - cur).len() > 1e-3 {
+            b.line_to(pt(from));
+        }
+        cur = s.start - s.n0 * r;
+        b.curve_to(pt(cur), pt(s.ctrl - s.k));
+    }
+    let (p, n, t) = (first.start, first.n0, first.t0);
+    b.curve_to(pt(p - t * r), pt(p - (n + t) * r));
+    b.curve_to(pt(p + n * r), pt(p + (n - t) * r));
+    b.close();
+    true
+}
+
+fn polygon_path(poly: &[V2], view: &View, rule: Option<FillRule>) -> Option<Path> {
+    let mut b = match rule {
+        Some(fill_rule) => PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule })),
+        None => PathBuilder::fill(),
+    };
+    let pts: Vec<_> = poly.iter().map(|p| spx(view, *p)).collect();
+    b.add_polygon(&pts, true);
+    b.build().ok()
+}
+
+pub struct ScreenPaths {
+    view: (u32, u32, u32),
+    solids: Vec<Option<Path>>,
+    ribbons: Vec<Option<Path>>,
+    hachure: Vec<Path>,
+    hachure_tint: Option<f32>,
+    stroke: Vec<Path>,
+}
+
+pub(crate) const HACHURE_TINT_BELOW_PX: f32 = 2.5;
+pub(crate) const SINGLE_PASS_BELOW_PX: f32 = 40.0;
+const MIN_PIECE_PX: f32 = 4.0;
+
+fn view_key(view: &View) -> (u32, u32, u32) {
+    (view.pan.x.to_bits(), view.pan.y.to_bits(), view.zoom.to_bits())
+}
+
+fn screen_paths(d: &Drawable, view: &View) -> ScreenPaths {
+    let dense = d.hachure_gap * view.zoom < HACHURE_TINT_BELOW_PX && !d.hachure_area.is_empty();
+    ScreenPaths {
+        view: view_key(view),
+        solids: d.solids.iter().map(|(poly, _)| polygon_path(poly, view, None)).collect(),
+        ribbons: d.ribbons.iter().map(|(poly, _)| polygon_path(poly, view, Some(FillRule::NonZero))).collect(),
+        hachure: if dense {
+            d.hachure_area.iter().filter_map(|poly| polygon_path(poly, view, None)).collect()
+        } else {
+            segs_paths(&d.hachure, view, d.hachure_width * view.zoom)
+        },
+        hachure_tint: dense.then(|| (d.hachure_width / d.hachure_gap.max(1.0)).min(1.0)),
+        stroke: if d.extent * view.zoom < SINGLE_PASS_BELOW_PX {
+            segs_paths(&d.stroke, view, d.stroke_width * view.zoom)
+        } else {
+            let all: Vec<Seg> = d.stroke.iter().chain(&d.stroke_detail).copied().collect();
+            segs_paths(&all, view, d.stroke_width * view.zoom)
+        },
     }
 }
 
@@ -209,8 +347,7 @@ fn paint_math(m: &MathPaint, alpha: f32, view: &View, window: &mut Window, cx: &
     }
 }
 
-fn paint_item(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) {
-    let d = &item.drawable;
+fn paint_item(item: &PaintItem, view: &View, raster: Option<&mut RasterPass>, window: &mut Window, cx: &mut App) {
     let a = item.alpha;
     if let Some(r) = item.code_box {
         let (p, q) = (view.to_screen(r.min), view.to_screen(r.max));
@@ -223,26 +360,44 @@ fn paint_item(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) 
             BorderStyle::Solid,
         ));
     }
-    for (poly, fill) in &d.solids {
-        let mut b = PathBuilder::fill();
-        let pts: Vec<_> = poly.iter().map(|p| spx(view, *p)).collect();
-        b.add_polygon(&pts, true);
-        if let Ok(path) = b.build() {
-            window.paint_path(path, ink(*fill, a));
+    let shape = crate::render::raster::Shape { id: item.id, drawable: &item.drawable, ink: item.ink, alpha: a, no_stroke: item.no_stroke };
+    if !(item.bitmap && raster.is_some_and(|r| r.paint(&shape, view, window))) {
+        paint_vectors(item, view, window);
+    }
+    paint_overlays(item, view, window, cx);
+}
+
+fn paint_vectors(item: &PaintItem, view: &View, window: &mut Window) {
+    let d = &item.drawable;
+    let a = item.alpha;
+    let mut cached = d.screen.borrow_mut();
+    if cached.as_ref().is_none_or(|c| c.view != view_key(view)) {
+        *cached = Some(screen_paths(d, view));
+    }
+    let paths = cached.as_ref().unwrap();
+    for ((_, fill), path) in d.solids.iter().zip(&paths.solids) {
+        if let Some(path) = path {
+            window.paint_path(path.clone(), ink(*fill, a));
         }
     }
-    for (poly, fill) in &d.ribbons {
-        let mut b = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero }));
-        let pts: Vec<_> = poly.iter().map(|p| spx(view, *p)).collect();
-        b.add_polygon(&pts, true);
-        if let Ok(path) = b.build() {
-            window.paint_path(path, ink(*fill, a));
+    for ((_, fill), path) in d.ribbons.iter().zip(&paths.ribbons) {
+        if let Some(path) = path {
+            window.paint_path(path.clone(), ink(*fill, a));
         }
     }
-    paint_segs(&d.hachure, view, d.hachure_width * view.zoom, ink(d.hachure_color, a), window);
+    let hachure_alpha = a * paths.hachure_tint.unwrap_or(1.0);
+    for path in &paths.hachure {
+        window.paint_path(path.clone(), ink(d.hachure_color, hachure_alpha));
+    }
     if !item.no_stroke {
-        paint_segs(&d.stroke, view, d.stroke_width * view.zoom, ink(d.stroke_color, a), window);
+        for path in &paths.stroke {
+            window.paint_path(path.clone(), ink(d.stroke_color, a));
+        }
     }
+}
+
+fn paint_overlays(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) {
+    let a = item.alpha;
     if let Some(img) = &item.image {
         let (p, q) = (view.to_screen(img.rect.min), view.to_screen(img.rect.max));
         let b = rect_bounds(p, q);
@@ -338,6 +493,9 @@ fn paint_thumbnail_clipped(els: &[Element], b: Bounds<Pixels>, window: &mut Wind
     for el in els {
         let d = Rc::new(crate::render::rough::generate(el));
         let item = PaintItem {
+            id: el.id,
+            ink: crate::render::rough::ink_bounds(el),
+            bitmap: false,
             drawable: d,
             alpha: el.style.opacity,
             code_box: (el.shape == Shape::Code).then(|| el.bounds()),
@@ -346,7 +504,7 @@ fn paint_thumbnail_clipped(els: &[Element], b: Bounds<Pixels>, window: &mut Wind
             texts: if el.style.font_size * zoom < 3.0 { Vec::new() } else { element_texts(el) },
             no_stroke: false,
         };
-        paint_item(&item, &view, window, cx);
+        paint_item(&item, &view, None, window, cx);
     }
 }
 
@@ -510,8 +668,20 @@ pub fn paint_scene(f: &Frame, bounds: Bounds<Pixels>, window: &mut Window, cx: &
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     paint_paper(f.paper, view, w, h, window);
 
-    for item in &f.items {
-        paint_item(item, view, window, cx);
+    match &f.bitmaps {
+        Some(cache) => {
+            let mut cache = cache.borrow_mut();
+            let mut pass = cache.begin(view, window);
+            for item in &f.items {
+                paint_item(item, view, Some(&mut pass), window, cx);
+            }
+            pass.finish(window);
+        }
+        None => {
+            for item in &f.items {
+                paint_item(item, view, None, window, cx);
+            }
+        }
     }
 
     if let Some(m) = f.mask {
