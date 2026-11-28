@@ -120,6 +120,7 @@ Fonts (OFL): IBM Plex Sans (UI), Kalam (hand-drawn), JetBrains Mono (code), STIX
 
 ## License
 
-Sketcha is licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE.md)
-(FSL-1.1-ALv2). Each version becomes available under Apache 2.0 two years after its release.
+Copyright 2026 Anectico. Sketcha is licensed under the [GNU Affero General Public License v3.0](LICENSE)
+(AGPL-3.0-only). If you run a modified version as a network service, you must offer its source
+to its users.
 Bundled fonts keep their own SIL Open Font License (`assets/fonts/OFL.txt`).

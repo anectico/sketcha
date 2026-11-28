@@ -2,7 +2,7 @@
 name = "ex-concept"
 version = "0.1.0"
 edition = "2024"
-license-file = "LICENSE.md"
+license = "AGPL-3.0-only"
 description = "A hand-drawn infinite whiteboard built with GPUI, running in the browser via WebAssembly"
 readme = "README.md"
 publish = false
