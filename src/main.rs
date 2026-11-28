@@ -30,7 +30,7 @@ fn log_error(msg: &str) {
 }
 
 fn run(app: gpui::Application) {
-    app.run(|cx| {
+    app.with_assets(render::icons::Assets).run(|cx| {
         load_fonts(cx);
         cx.open_window(
             WindowOptions { focus: true, ..Default::default() },

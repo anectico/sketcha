@@ -33,7 +33,7 @@ impl Whiteboard {
                         cx.notify();
                     })),
             )
-            .child(toggle("snap", self.snap, Icon::Snap(self.snap)).on_click(cx.listener(|this, _, _, cx| {
+            .child(toggle("snap", self.snap, Icon::Snap).on_click(cx.listener(|this, _, _, cx| {
                 this.snap = !this.snap;
                 let msg = if this.snap { "Snapping on (hold Alt to skip)" } else { "Snapping off" };
                 this.show_toast(msg, cx);

@@ -109,18 +109,21 @@ src/
     panels.rs      layers, library, history panels
     chrome.rs      top bar, menus, tabs, overlays, status
   model/           scene.rs (elements, boards, geometry), text.rs (rich text, code, tables)
-  render/          paint.rs, rough.rs (hand-drawn paths), svg.rs, theme.rs, fonts.rs
+  render/          paint.rs, rough.rs (hand-drawn paths), svg.rs, theme.rs, fonts.rs, icons.rs
   math/            LaTeX: parse.rs, layout.rs
   content/         templates.rs, demo.rs
   storage.rs       autosave, board files, images, history, library, input validation
   platform/        wasm.rs + glue.js (browser), native.rs (desktop fallback)
 web/               static page (build output in web/pkg)
 assets/fonts/      subsetted fonts (originals in assets/fonts/original)
+assets/icons/      Lucide SVG icons embedded into the binary
 scripts/           build.sh, serve.sh, subset-fonts.sh
 ```
 
 GPUI comes from the `gpui-pre` 0.3.14 crates (snapshot of zed@f126950, incl. `gpui_web`).
 Fonts (OFL): IBM Plex Sans (UI), Kalam (hand-drawn), JetBrains Mono (code), STIX Two Text + Noto Sans Math (maths).
+Icons: [Lucide](https://lucide.dev) v1.66.0 (ISC, see `assets/icons/LICENSE`); style previews such as
+stroke width, roughness and fill are still drawn in code.
 
 ## License
 

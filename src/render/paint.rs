@@ -587,7 +587,7 @@ pub enum Icon {
     Menu,
     Align(u8),
     Distribute(bool),
-    Snap(bool),
+    Snap,
 }
 
 fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
@@ -601,89 +601,7 @@ fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
         let v: Vec<_> = pts.iter().map(|(x, y)| p(*x, *y)).collect();
         path.add_polygon(&v, closed);
     };
-    let circle = |path: &mut PathBuilder, cx: f32, cy: f32, r: f32| {
-        path.move_to(p(cx + r, cy));
-        path.arc_to(point(px(r * s), px(r * s)), px(0.), false, false, p(cx - r, cy));
-        path.arc_to(point(px(r * s), px(r * s)), px(0.), false, false, p(cx + r, cy));
-    };
     match icon {
-        Icon::Tool(t) => match t {
-            Tool::Hand => {
-                poly(&mut path, &[(8., 13.), (8., 6.)], false);
-                poly(&mut path, &[(11., 12.), (11., 4.)], false);
-                poly(&mut path, &[(14., 12.), (14., 4.5)], false);
-                poly(&mut path, &[(17., 13.), (17., 7.)], false);
-                path.move_to(p(17., 13.));
-                path.curve_to(p(12.5, 21.), p(17., 21.));
-                path.curve_to(p(5., 15.), p(8., 21.));
-                path.line_to(p(5., 12.));
-            }
-            Tool::Select => poly(
-                &mut path,
-                &[(6., 4.), (6., 19.), (10., 15.5), (12.8, 21.), (15.2, 20.), (12.5, 14.5), (18., 14.)],
-                true,
-            ),
-            Tool::Rectangle => poly(&mut path, &[(4., 6.), (20., 6.), (20., 18.), (4., 18.)], true),
-            Tool::Diamond => poly(&mut path, &[(12., 3.5), (20.5, 12.), (12., 20.5), (3.5, 12.)], true),
-            Tool::Ellipse => circle(&mut path, 12., 12., 8.),
-            Tool::Arrow => {
-                poly(&mut path, &[(5., 19.), (19., 5.)], false);
-                poly(&mut path, &[(12., 5.), (19., 5.), (19., 12.)], false);
-            }
-            Tool::Line => poly(&mut path, &[(4., 12.), (20., 12.)], false),
-            Tool::Pencil => {
-                poly(&mut path, &[(5., 19.), (6., 15.), (16., 5.), (19., 8.), (9., 18.)], true);
-                poly(&mut path, &[(14., 7.), (17., 10.)], false);
-            }
-            Tool::Highlighter => {
-                poly(&mut path, &[(6., 16.), (14., 5.), (19., 9.), (11., 20.)], true);
-                poly(&mut path, &[(6., 16.), (4., 21.), (11., 20.)], false);
-                fill = Some(vec![p(14., 5.), p(19., 9.), p(16.8, 12.), p(11.8, 8.)]);
-            }
-            Tool::Text => {
-                poly(&mut path, &[(6., 19.), (12., 5.), (18., 19.)], false);
-                poly(&mut path, &[(8.5, 14.), (15.5, 14.)], false);
-            }
-            Tool::Code => {
-                poly(&mut path, &[(8., 7.), (3., 12.), (8., 17.)], false);
-                poly(&mut path, &[(16., 7.), (21., 12.), (16., 17.)], false);
-                poly(&mut path, &[(13.5, 5.), (10.5, 19.)], false);
-            }
-            Tool::Math => {
-                poly(&mut path, &[(18., 6.), (18., 4.), (6., 4.), (12.5, 12.), (6., 20.), (18., 20.), (18., 18.)], false);
-            }
-            Tool::Table => {
-                poly(&mut path, &[(3., 5.), (21., 5.), (21., 19.), (3., 19.)], true);
-                poly(&mut path, &[(3., 10.), (21., 10.)], false);
-                poly(&mut path, &[(3., 14.5), (21., 14.5)], false);
-                poly(&mut path, &[(9.5, 5.), (9.5, 19.)], false);
-                poly(&mut path, &[(15., 5.), (15., 19.)], false);
-            }
-            Tool::Image => {
-                poly(&mut path, &[(3., 5.), (21., 5.), (21., 19.), (3., 19.)], true);
-                poly(&mut path, &[(3., 17.), (9., 11.), (13., 15.), (16., 12.), (21., 17.)], false);
-                circle(&mut path, 15.5, 9., 1.6);
-            }
-            Tool::Frame => {
-                poly(&mut path, &[(7., 3.), (7., 21.)], false);
-                poly(&mut path, &[(17., 3.), (17., 21.)], false);
-                poly(&mut path, &[(3., 7.), (21., 7.)], false);
-                poly(&mut path, &[(3., 17.), (21., 17.)], false);
-            }
-            Tool::Eraser => {
-                poly(&mut path, &[(4., 15.), (13., 6.), (19.5, 12.5), (11., 21.), (8., 21.)], true);
-                poly(&mut path, &[(8.5, 10.5), (15., 17.)], false);
-                poly(&mut path, &[(11., 21.), (20., 21.)], false);
-            }
-        },
-        Icon::Undo | Icon::Redo => {
-            let m = |x: f32| if matches!(icon, Icon::Redo) { 24. - x } else { x };
-            poly(&mut path, &[(m(10.), 5.), (m(5.), 10.), (m(10.), 15.)], false);
-            path.move_to(p(m(5.), 10.));
-            path.line_to(p(m(14.), 10.));
-            path.curve_to(p(m(14.), 19.), p(m(20.), 14.5));
-            path.line_to(p(m(9.), 19.));
-        }
         Icon::Width(w) => {
             lw = w * 1.2 * s;
             path = PathBuilder::stroke(px(lw));
@@ -724,36 +642,6 @@ fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
             }
             return;
         }
-        Icon::Eye(open) => {
-            path.move_to(p(3., 12.));
-            path.curve_to(p(21., 12.), p(12., 3.));
-            path.curve_to(p(3., 12.), p(12., 21.));
-            if open {
-                circle(&mut path, 12., 12., 3.);
-            } else {
-                poly(&mut path, &[(4., 4.), (20., 20.)], false);
-            }
-        }
-        Icon::Lock(locked) => {
-            poly(&mut path, &[(6., 11.), (18., 11.), (18., 20.), (6., 20.)], true);
-            path.move_to(p(8.5, 11.));
-            path.line_to(p(8.5, 8.));
-            path.curve_to(p(15.5, 8.), p(12., 3.5));
-            if locked {
-                path.line_to(p(15.5, 11.));
-                fill = Some(vec![p(6., 11.), p(18., 11.), p(18., 20.), p(6., 20.)]);
-            }
-        }
-        Icon::Plus => {
-            poly(&mut path, &[(12., 5.), (12., 19.)], false);
-            poly(&mut path, &[(5., 12.), (19., 12.)], false);
-        }
-        Icon::Close => {
-            poly(&mut path, &[(7., 7.), (17., 17.)], false);
-            poly(&mut path, &[(17., 7.), (7., 17.)], false);
-        }
-        Icon::Up => poly(&mut path, &[(6., 15.), (12., 9.), (18., 15.)], false),
-        Icon::Down => poly(&mut path, &[(6., 9.), (12., 15.), (18., 9.)], false),
         Icon::Sharp => poly(&mut path, &[(5., 19.), (5., 5.), (19., 5.)], false),
         Icon::Round => {
             path.move_to(p(5., 19.));
@@ -761,83 +649,12 @@ fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
             path.curve_to(p(12., 5.), p(5., 5.));
             path.line_to(p(19., 5.));
         }
-        Icon::Moon => {
-            path.move_to(p(15., 4.));
-            path.arc_to(point(px(8. * s), px(8. * s)), px(0.), true, false, p(20., 15.));
-            path.arc_to(point(px(6.5 * s), px(6.5 * s)), px(0.), false, true, p(15., 4.));
-        }
-        Icon::Sun => {
-            circle(&mut path, 12., 12., 4.);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                let (c, sn) = (a.cos(), a.sin());
-                poly(&mut path, &[(12. + c * 7., 12. + sn * 7.), (12. + c * 9.5, 12. + sn * 9.5)], false);
-            }
-        }
-        Icon::Play => {
-            poly(&mut path, &[(8., 5.), (19., 12.), (8., 19.)], true);
-            fill = Some(vec![p(8., 5.), p(19., 12.), p(8., 19.)]);
-        }
-        Icon::Clock => {
-            circle(&mut path, 12., 12., 8.5);
-            poly(&mut path, &[(12., 7.), (12., 12.), (15.5, 14.)], false);
-        }
-        Icon::Books => {
-            poly(&mut path, &[(4., 4.), (8., 4.), (8., 20.), (4., 20.)], true);
-            poly(&mut path, &[(9.5, 6.), (13.5, 6.), (13.5, 20.), (9.5, 20.)], true);
-            poly(&mut path, &[(15., 7.), (18.5, 6.), (21., 19.), (17.5, 20.)], true);
-        }
-        Icon::Menu => {
-            for y in [7., 12., 17.] {
-                poly(&mut path, &[(4., y), (20., y)], false);
-            }
-        }
-        Icon::Align(k) => {
-            let bars = |path: &mut PathBuilder, horiz: bool, pos: [(f32, f32); 2]| {
-                for (i, (a, len)) in pos.iter().enumerate() {
-                    let o = 7. + i as f32 * 7.;
-                    if horiz {
-                        poly(path, &[(*a, o - 2.), (*a + len, o - 2.), (*a + len, o + 2.), (*a, o + 2.)], true);
-                    } else {
-                        poly(path, &[(o - 2., *a), (o + 2., *a), (o + 2., *a + len), (o - 2., *a + len)], true);
-                    }
-                }
-            };
-            match k {
-                0 => { poly(&mut path, &[(4., 3.), (4., 21.)], false); bars(&mut path, true, [(4., 14.), (4., 9.)]); }
-                1 => { poly(&mut path, &[(12., 3.), (12., 21.)], false); bars(&mut path, true, [(5., 14.), (7.5, 9.)]); }
-                2 => { poly(&mut path, &[(20., 3.), (20., 21.)], false); bars(&mut path, true, [(6., 14.), (11., 9.)]); }
-                3 => { poly(&mut path, &[(3., 4.), (21., 4.)], false); bars(&mut path, false, [(4., 14.), (4., 9.)]); }
-                4 => { poly(&mut path, &[(3., 12.), (21., 12.)], false); bars(&mut path, false, [(5., 14.), (7.5, 9.)]); }
-                _ => { poly(&mut path, &[(3., 20.), (21., 20.)], false); bars(&mut path, false, [(6., 14.), (11., 9.)]); }
-            }
-        }
-        Icon::Distribute(horiz) => {
-            for i in 0..3 {
-                let o = 5. + i as f32 * 7.;
-                if horiz {
-                    poly(&mut path, &[(o, 7.), (o + 3., 7.), (o + 3., 17.), (o, 17.)], true);
-                } else {
-                    poly(&mut path, &[(7., o), (17., o), (17., o + 3.), (7., o + 3.)], true);
-                }
-            }
-        }
-        Icon::Snap(on) => {
-            path.move_to(p(7., 4.));
-            path.line_to(p(7., 13.));
-            path.arc_to(point(px(5. * s), px(5. * s)), px(0.), false, false, p(17., 13.));
-            path.line_to(p(17., 4.));
-            poly(&mut path, &[(4., 8.), (10., 8.)], false);
-            poly(&mut path, &[(14., 8.), (20., 8.)], false);
-            if !on {
-                poly(&mut path, &[(3., 21.), (21., 3.)], false);
-            }
-        }
         Icon::Arrowhead(scale) => {
             poly(&mut path, &[(3., 12.), (20., 12.)], false);
             let k = 4.0 + scale * 4.0;
             poly(&mut path, &[(20. - k, 12. - k * 0.75), (20., 12.), (20. - k, 12. + k * 0.75)], false);
         }
+        _ => return,
     }
     if let Some(f) = fill {
         let mut fb = PathBuilder::fill();
@@ -851,9 +668,13 @@ fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
     }
 }
 
-pub fn icon(icon: Icon, c: u32, sz: f32) -> impl IntoElement {
+pub fn icon(icon: Icon, c: u32, sz: f32) -> gpui::AnyElement {
     let col = color(theme::ui(c));
-    canvas(|_, _, _| {}, move |b, _, window, _| paint_icon(icon, b, col, window))
-        .size(px(sz))
-        .flex_none()
+    match crate::render::icons::lucide_path(icon) {
+        Some(name) => gpui::svg().path(format!("icons/{name}.svg")).size(px(sz)).flex_none().text_color(col).into_any_element(),
+        None => canvas(|_, _, _| {}, move |b, _, window, _| paint_icon(icon, b, col, window))
+            .size(px(sz))
+            .flex_none()
+            .into_any_element(),
+    }
 }
