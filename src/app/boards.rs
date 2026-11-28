@@ -7,9 +7,13 @@ impl Whiteboard {
         self.menu = None;
         self.history.clear();
         self.history_uid.clear();
+        self.history_loading = false;
+        if self.side == Some(Side::History) {
+            self.side = None;
+        }
         self.finish_editing();
         self.selected.clear();
-        self.drag = Drag::None;
+        self.cancel_drag();
         self.cache.clear();
         self.confirm_close = None;
     }
@@ -23,7 +27,7 @@ impl Whiteboard {
     }
 
     pub fn close_board(&mut self, i: usize, cx: &mut Context<Self>) {
-        if self.boards.len() < 2 {
+        if self.boards.len() < 2 || i >= self.boards.len() {
             return;
         }
         if !self.boards[i].elements.is_empty() && self.confirm_close != Some(i) {

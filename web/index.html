@@ -14,8 +14,14 @@
   <div id="loading">Loading GPUI…</div>
   <script type="module">
     import init from "./pkg/ex-concept.js";
-    await init();
-    document.getElementById("loading")?.remove();
+    const loading = document.getElementById("loading");
+    try {
+      await init();
+      loading?.remove();
+    } catch (e) {
+      console.error(e);
+      if (loading) loading.textContent = "Failed to load: " + (e && e.message ? e.message : e);
+    }
   </script>
 </body>
 </html>

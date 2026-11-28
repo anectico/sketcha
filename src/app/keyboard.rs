@@ -44,7 +44,8 @@ impl Whiteboard {
         if let Some(ed) = &self.editing {
             let target = ed.target;
             let is_code = matches!(target, Target::Text(id) if self.get(id).is_some_and(|e| e.shape == Shape::Code));
-            let is_name = matches!(target, Target::BoardName(_) | Target::LayerName(_));
+            let is_name = matches!(target, Target::BoardName(_) | Target::LayerName(_))
+                || matches!(target, Target::Text(id) if self.get(id).is_some_and(|e| e.shape == Shape::Frame));
             match key {
                 "escape" => self.finish_editing(),
                 "enter" if is_name || cmd => self.finish_editing(),
@@ -97,9 +98,10 @@ impl Whiteboard {
                         self.insert_text(&text);
                     }
                 }
-                "z" if cmd => {
+                "z" | "y" if cmd => {
+                    let redo = key == "y" || m.shift;
                     self.finish_editing();
-                    self.undo();
+                    if redo { self.redo() } else { self.undo() }
                 }
                 _ => return,
             }
@@ -174,7 +176,7 @@ impl Whiteboard {
                 if let [id] = self.selected.as_slice() {
                     let id = *id;
                     match self.get(id).map(|e| e.shape) {
-                        Some(Shape::Text | Shape::Code | Shape::Math) => self.start_editing(Target::Text(id), false),
+                        Some(Shape::Text | Shape::Code | Shape::Math | Shape::Frame) => self.start_editing(Target::Text(id), false),
                         Some(Shape::Table) => self.start_editing(Target::Cell(id, 0, 0), false),
                         _ => {}
                     }

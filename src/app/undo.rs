@@ -43,6 +43,7 @@ impl Whiteboard {
     }
 
     pub fn undo(&mut self) {
+        self.cancel_drag();
         self.finish_editing();
         if let Some(prev) = self.doc_mut().undo.pop() {
             let cur = self.restore(prev);
@@ -51,6 +52,7 @@ impl Whiteboard {
     }
 
     pub fn redo(&mut self) {
+        self.cancel_drag();
         self.finish_editing();
         if let Some(next) = self.doc_mut().redo.pop() {
             let cur = self.restore(next);

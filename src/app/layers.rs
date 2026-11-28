@@ -42,13 +42,14 @@ impl Whiteboard {
     }
 
     pub fn move_layer(&mut self, up: bool) {
-        self.begin();
-        let d = self.doc_mut();
+        let d = self.doc();
         let i = d.layer_index(d.active_layer);
         let j = if up { i + 1 } else { i.wrapping_sub(1) };
-        if j < d.layers.len() {
-            d.layers.swap(i, j);
+        if j >= d.layers.len() {
+            return;
         }
+        self.begin();
+        self.doc_mut().layers.swap(i, j);
         self.commit();
     }
 
@@ -61,6 +62,9 @@ impl Whiteboard {
             el.layer = layer;
         }
         self.commit();
+        let d = self.doc();
+        let editable: Vec<u64> = d.elements.iter().filter(|e| d.is_editable(e)).map(|e| e.id).collect();
+        self.selected.retain(|id| editable.contains(id));
     }
 
     pub fn set_active_layer(&mut self, id: u32) {

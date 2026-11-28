@@ -2,7 +2,7 @@ use super::*;
 
 impl Whiteboard {
     pub fn add_image(&mut self, d: Decoded, screen: Option<V2>, cx: &mut Context<Self>) {
-        if self.preview.is_some() || self.present.is_some() {
+        if self.preview.is_some() || self.present.is_some() || d.w == 0 || d.h == 0 {
             return;
         }
         let file = storage::file_id(&d.url);

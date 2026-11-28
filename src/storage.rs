@@ -82,7 +82,7 @@ pub async fn save_file_if_new(id: &str, url: &str) -> bool {
 
 pub async fn collect_garbage(used: HashSet<String>) {
     for key in web::kv_keys(FILE_PREFIX).await {
-        if !used.contains(&key[FILE_PREFIX.len()..]) {
+        if key.strip_prefix(FILE_PREFIX).is_some_and(|id| !used.contains(id)) {
             web::kv_del(&key).await;
         }
     }
@@ -285,8 +285,9 @@ pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
 }
 
 pub fn fix_ids(d: &mut Doc) {
+    let mut seen = HashSet::new();
     d.elements.retain_mut(|e| {
-        if !e.is_finite() {
+        if !e.is_finite() || !seen.insert(e.id) {
             return false;
         }
         let s = &mut e.style;
@@ -313,7 +314,7 @@ pub fn fix_ids(d: &mut Doc) {
         match e.shape {
             Shape::Table => {
                 let Some(t) = &mut e.table else { return false };
-                if t.rows.is_empty() || t.cols.is_empty() || t.rows.len() > 500 || t.cols.len() > 100 {
+                if t.rows.is_empty() || t.cols.is_empty() || t.rows.len() > MAX_TABLE_ROWS || t.cols.len() > MAX_TABLE_COLS {
                     return false;
                 }
                 for v in t.rows.iter_mut().chain(t.cols.iter_mut()) {
@@ -330,8 +331,8 @@ pub fn fix_ids(d: &mut Doc) {
             _ => true,
         }
     });
-    let max = d.elements.iter().map(|e| e.id).max().unwrap_or(0);
-    d.next_id = d.next_id.max(max + 1);
+    let max = d.elements.iter().flat_map(|e| std::iter::once(e.id).chain(e.group)).max().unwrap_or(0);
+    d.next_id = d.next_id.max(max.saturating_add(1));
     if d.layers.is_empty() {
         d.layers = Doc::new("").layers;
     }

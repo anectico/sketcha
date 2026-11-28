@@ -346,6 +346,7 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
             let row_desc: Vec<f32> = cells.iter().map(|r| r.iter().map(|b| b.descent).fold(0.25 * size, f32::max)).collect();
             let gap_y = 0.3 * size;
             let gap_x = 0.9 * size;
+            let col_gap = |a: char| if a == 'r' { 0.15 * size } else { gap_x };
             let total_h: f32 = row_asc.iter().sum::<f32>() + row_desc.iter().sum::<f32>() + gap_y * (cells.len().max(1) - 1) as f32;
             let mut y = -axis - total_h / 2.0;
             let mut out = MathLayout::default();
@@ -360,11 +361,12 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
                         _ => (col_w[c] - b.width) / 2.0,
                     };
                     out.place(b, x + off, base);
-                    x += col_w[c] + if a == 'r' { 0.15 * size } else { gap_x };
+                    x += col_w[c] + col_gap(a);
                 }
                 y = base + row_desc[ri] + gap_y;
             }
-            out.width = col_w.iter().sum::<f32>() + gap_x * (cols.max(1) - 1) as f32;
+            let gaps: f32 = (0..cols.saturating_sub(1)).map(|c| col_gap(align.get(c).copied().unwrap_or('c'))).sum();
+            out.width = col_w.iter().sum::<f32>() + gaps;
             out.ascent = axis + total_h / 2.0;
             out.descent = total_h / 2.0 - axis;
             out

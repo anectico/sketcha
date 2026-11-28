@@ -37,6 +37,9 @@ impl Whiteboard {
                                 }
                             })
                             .detach();
+                            if matches!(this.images.get(&id), Some(ImgState::Missing)) {
+                                this.images.remove(&id);
+                            }
                             this.files.insert(id, url);
                         }
                     }

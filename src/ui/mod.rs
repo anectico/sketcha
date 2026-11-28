@@ -282,7 +282,7 @@ impl Whiteboard {
                 for c in t.cells.iter().flatten() {
                     text_key(&mut h, c);
                 }
-                (t.rows.len(), t.cols.len()).hash(&mut h);
+                (t.rows.len(), t.cols.len(), t.header).hash(&mut h);
             }
             let key = h.finish();
             if el.measured_key == key {

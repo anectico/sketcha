@@ -5,12 +5,8 @@ impl Whiteboard {
         for m in msgs {
             match m {
                 Inbox::Pinch { phase: 0, dist, x, y } => {
-                    if self.present.is_some() || self.preview.is_some() {
-                        self.pinching = true;
-                    } else {
-                        self.cancel_drag();
-                        self.pinching = true;
-                    }
+                    self.cancel_drag();
+                    self.pinching = true;
                     self.touch_blocked = true;
                     self.pinch_last = (dist, v2(x, y));
                 }

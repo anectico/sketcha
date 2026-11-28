@@ -255,6 +255,8 @@ pub const CELL_PAD_X: f32 = 10.0;
 pub const CELL_PAD_Y: f32 = 6.0;
 pub const FRAME_LABEL_FS: f32 = 15.0;
 pub const FRAME_LABEL_GAP: f32 = 6.0;
+pub const MAX_TABLE_ROWS: usize = 500;
+pub const MAX_TABLE_COLS: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Table {
@@ -275,10 +277,11 @@ impl Table {
     }
 
     pub fn from_rows(data: Vec<Vec<String>>, header: bool, font_size: f32) -> Table {
-        let cols = data.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
-        let mut t = Table::new(data.len().max(1), cols, font_size);
-        for (r, row) in data.into_iter().enumerate() {
-            for (c, cell) in row.into_iter().enumerate() {
+        let cols = data.iter().map(|r| r.len()).max().unwrap_or(1).clamp(1, MAX_TABLE_COLS);
+        let rows = data.len().clamp(1, MAX_TABLE_ROWS);
+        let mut t = Table::new(rows, cols, font_size);
+        for (r, row) in data.into_iter().take(rows).enumerate() {
+            for (c, cell) in row.into_iter().take(cols).enumerate() {
                 t.cells[r][c] = RichText::from(cell.as_str());
             }
         }
@@ -309,12 +312,18 @@ impl Table {
     }
 
     pub fn add_row(&mut self, at: usize, font_size: f32) {
+        if self.rows.len() >= MAX_TABLE_ROWS {
+            return;
+        }
         let at = at.min(self.rows.len());
         self.rows.insert(at, font_size * TEXT_LINE_HEIGHT + CELL_PAD_Y * 2.0);
         self.cells.insert(at, vec![RichText::default(); self.cols.len()]);
     }
 
     pub fn add_col(&mut self, at: usize) {
+        if self.cols.len() >= MAX_TABLE_COLS {
+            return;
+        }
         let at = at.min(self.cols.len());
         self.cols.insert(at, 120.0);
         for row in &mut self.cells {

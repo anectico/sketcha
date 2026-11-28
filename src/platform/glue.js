@@ -19,6 +19,7 @@ function db() {
         d.close();
         d = await openDb(v);
       }
+      d.onversionchange = () => { d.close(); dbp = null; };
       return d;
     })().catch((e) => { dbp = null; throw e; });
   }
@@ -31,6 +32,7 @@ export async function idb_del(key) {
     t.objectStore(STORE).delete(key);
     t.oncomplete = () => res();
     t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error);
   });
   return true;
 }
@@ -84,7 +86,7 @@ export function pick_text_file(accept) {
     const done = (v) => { input.remove(); res(v); };
     input.addEventListener('change', async () => {
       const f = input.files && input.files[0];
-      done(f ? await f.text() : null);
+      try { done(f ? await f.text() : null); } catch (e) { done(null); }
     });
     input.addEventListener('cancel', () => done(null));
     input.click();
@@ -219,13 +221,14 @@ export function svg_to_png(svg, w, h, scale) {
     const img = new Image();
     img.onload = () => {
       setTimeout(() => {
-        const c = document.createElement('canvas');
-        c.width = Math.ceil(w * scale); c.height = Math.ceil(h * scale);
-        const g = c.getContext('2d');
-        g.scale(scale, scale);
-        g.drawImage(img, 0, 0, w, h);
-        URL.revokeObjectURL(url);
-        c.toBlob((b) => b ? b.arrayBuffer().then((a) => res(new Uint8Array(a))) : rej('encode failed'), 'image/png');
+        try {
+          const c = document.createElement('canvas');
+          c.width = Math.ceil(w * scale); c.height = Math.ceil(h * scale);
+          const g = c.getContext('2d');
+          g.scale(scale, scale);
+          g.drawImage(img, 0, 0, w, h);
+          c.toBlob((b) => b ? b.arrayBuffer().then((a) => res(new Uint8Array(a)), rej) : rej('encode failed'), 'image/png');
+        } catch (e) { rej(e); } finally { URL.revokeObjectURL(url); }
       }, 60);
     };
     img.onerror = () => { URL.revokeObjectURL(url); rej('render failed'); };

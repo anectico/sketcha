@@ -61,6 +61,9 @@ impl Whiteboard {
             Some(Target::Cell(..)) => {
                 return "Tab / Shift+Tab: next / previous cell · Enter: cell below · Shift+Enter: new line · Esc: done";
             }
+            Some(Target::Text(id)) if self.get(id).is_some_and(|e| e.shape == Shape::Frame) => {
+                return "Type the frame name · Esc or click outside to finish";
+            }
             Some(Target::Text(id)) if self.get(id).is_some_and(|e| e.shape == Shape::Math) => {
                 return "Type LaTeX: \\frac{a}{b} · x^2 · x_i · \\sqrt{x} · \\sum_{i=1}^{n} · \\alpha · \\begin{pmatrix}…\\end{pmatrix} · Esc to finish";
             }
@@ -72,9 +75,10 @@ impl Whiteboard {
         }
         match self.tool {
             Tool::Hand => "Drag to move the canvas · Scroll to pan · Ctrl/⌘ + scroll to zoom",
-            Tool::Select => {
+            Tool::Select if self.snap => {
                 "Double-click: edit or add text · Drag with snapping (hold Alt to skip) · ⌘G group · Space+drag to pan"
             }
+            Tool::Select => "Double-click: edit or add text · Drag to move · ⌘G group · Space+drag to pan",
             Tool::Pencil => "Click and drag to draw freehand",
             Tool::Highlighter => "Drag to highlight — strokes are translucent",
             Tool::Text => "Click to add text · type a Markdown table (| a | b |) and it becomes a real table",
@@ -95,8 +99,27 @@ impl Whiteboard {
         }
     }
 
+    fn editing_shape_is(&self, f: impl Fn(Shape) -> bool) -> bool {
+        match self.editing.as_ref().map(|e| e.target) {
+            Some(Target::Text(id) | Target::Cell(id, ..)) => self.get(id).is_some_and(|e| f(e.shape)),
+            _ => false,
+        }
+    }
+
+    fn editing_marks(&self) -> bool {
+        self.editing_shape_is(|s| !matches!(s, Shape::Math | Shape::Frame))
+    }
+
+    fn shown_mark(&self) -> Option<Mark> {
+        self.current_mark().or_else(|| {
+            let el = self.doc().elements.iter().find(|e| self.selected.contains(&e.id))?;
+            el.text.marks.first().copied().or_else(|| el.table.as_ref()?.cells.iter().flatten().find_map(|c| c.marks.first().copied()))
+        })
+    }
+
     pub(crate) fn properties(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let editing_text = matches!(self.editing.as_ref().map(|e| e.target), Some(Target::Text(_) | Target::Cell(..)));
+        let editing_element = self.editing_shape_is(|_| true);
+        let editing_text = self.editing_shape_is(|s| s != Shape::Frame);
         let shapes: Vec<Shape> = if !self.selected.is_empty() {
             self.selected.iter().filter_map(|id| self.get(*id)).map(|e| e.shape).collect()
         } else {
@@ -106,12 +129,12 @@ impl Whiteboard {
             return None;
         }
         let has = |f: &dyn Fn(Shape) -> bool| shapes.iter().any(|s| f(*s));
-        let editing_math = matches!(self.editing.as_ref().map(|e| e.target), Some(Target::Text(id)) if self.get(id).is_some_and(|e| e.shape == Shape::Math));
+        let editing_math = self.editing_shape_is(|s| s == Shape::Math);
         let text_ctx = (editing_text && !editing_math) || has(&|s| matches!(s, Shape::Text | Shape::Code | Shape::Table));
         let math_ctx = editing_math || has(&|s| s == Shape::Math);
         let only_text = editing_text || (!shapes.is_empty() && shapes.iter().all(|s| matches!(s, Shape::Text | Shape::Code | Shape::Math | Shape::Table)));
         let st = self.displayed_style();
-        let mark = self.current_mark();
+        let mark = self.shown_mark();
 
         let mut panel = island()
             .id("props")
@@ -148,8 +171,7 @@ impl Whiteboard {
         for c in STROKE_COLORS {
             stroke_row = stroke_row.child(swatch(format!("stroke-{c:x}"), Some(c), active_color == c).on_click(
                 cx.listener(move |this, _, _, cx| {
-                    let math_edit = matches!(this.editing.as_ref().map(|e| e.target), Some(Target::Text(id)) if this.get(id).is_some_and(|e| e.shape == Shape::Math));
-                    if this.editing.is_some() && !math_edit {
+                    if this.editing_marks() {
                         this.apply_mark(|m| m.color = Some(c));
                     } else {
                         this.apply_style(|s| s.stroke = c);
@@ -179,7 +201,7 @@ impl Whiteboard {
                     .font_weight(FontWeight::BOLD)
                     .child("B")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let on = !this.current_mark().is_some_and(|m| m.bold);
+                        let on = !this.shown_mark().is_some_and(|m| m.bold);
                         this.apply_mark(|m| m.bold = on);
                         cx.notify();
                     })),
@@ -350,7 +372,7 @@ impl Whiteboard {
                 .filter(|e| e.group.is_none_or(|g| groups.insert(g)))
                 .count()
         };
-        if units >= 2 && !editing_text {
+        if units >= 2 && !editing_element {
             let mut row = div().flex().flex_wrap().gap(px(4.));
             for k in 0..6u8 {
                 row = row.child(option_button(format!("align-{k}"), false).child(icon(Icon::Align(k), TEXT, 18.)).on_click(
@@ -372,7 +394,7 @@ impl Whiteboard {
             }
             panel = panel.child(section(if units >= 3 { "Align · Distribute" } else { "Align" }).child(row));
         }
-        if !self.selected.is_empty() && !editing_text {
+        if !self.selected.is_empty() && !editing_element {
             let grouped = self.selection_grouped();
             let any_group = self.selected.iter().filter_map(|id| self.get(*id)).any(|e| e.group.is_some());
             let act = |id: &'static str, label: &'static str| option_button(id, false).px(px(8.)).child(label);
@@ -384,7 +406,7 @@ impl Whiteboard {
                 })));
             }
             if any_group {
-                extra = extra.child(act("act-ungroup", "Ungroup").on_click(cx.listener(|this, _, _, cx| {
+                extra = extra.child(act("act-ungroup", "Ungroup ⌘⇧G").on_click(cx.listener(|this, _, _, cx| {
                     this.ungroup_selected();
                     cx.notify();
                 })));

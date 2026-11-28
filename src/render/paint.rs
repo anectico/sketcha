@@ -124,7 +124,7 @@ fn paint_math(m: &MathPaint, alpha: f32, view: &View, window: &mut Window, cx: &
     let c = ink(m.color, alpha);
     for g in &m.layout.glyphs {
         let size = g.size * z;
-        if size < 1.5 {
+        if size < 1.5 || g.text.is_empty() {
             continue;
         }
         let f = math_font(g.font);
@@ -225,6 +225,9 @@ pub fn paint_thumbnail(els: &[Element], b: Bounds<Pixels>, window: &mut Window, 
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let sz = bb.size();
     let zoom = (w / sz.x.max(1.0)).min(h / sz.y.max(1.0)).min(1.5);
+    if !(zoom > 0.0 && zoom.is_finite()) {
+        return;
+    }
     let origin = v2(f32::from(b.origin.x), f32::from(b.origin.y)) + (v2(w, h) - sz * zoom) * 0.5;
     let view = View { pan: origin * (1.0 / zoom) - bb.min, zoom };
     for el in els {
@@ -296,6 +299,16 @@ fn paint_lines(lines: &[(V2, V2)], c: Hsla, window: &mut Window) {
     }
 }
 
+fn grid_indices(from: f32, to: f32, step: f32) -> std::ops::Range<i64> {
+    let lo = (from as f64 / step as f64).floor();
+    let hi = (to as f64 / step as f64).ceil();
+    if !(lo.is_finite() && hi.is_finite()) {
+        return 0..0;
+    }
+    let lo = lo as i64;
+    lo..(hi as i64).clamp(lo, lo + 4096)
+}
+
 fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
     let tl = view.to_world(v2(0., 0.));
     let br = view.to_world(v2(w, h));
@@ -307,35 +320,25 @@ fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
             while step * z < 10.0 {
                 step *= 5.0;
             }
-            let x0 = (tl.x / step).floor() * step;
-            let y0 = (tl.y / step).floor() * step;
             if paper == Paper::Dots {
                 let dot = color(theme::canvas(0xcfd0da));
-                let mut y = y0;
-                while y < br.y {
-                    let mut x = x0;
-                    while x < br.x {
-                        let s = view.to_screen(v2(x, y));
+                for iy in grid_indices(tl.y, br.y, step) {
+                    for ix in grid_indices(tl.x, br.x, step) {
+                        let s = view.to_screen(v2(ix as f32 * step, iy as f32 * step));
                         window.paint_quad(gpui::fill(rect_bounds(s - v2(1., 1.), s + v2(1., 1.)), dot));
-                        x += step;
                     }
-                    y += step;
                 }
             } else {
                 let (mut minor, mut major) = (Vec::new(), Vec::new());
-                let mut x = x0;
-                while x < br.x {
-                    let sx = view.to_screen(v2(x, 0.)).x;
+                for ix in grid_indices(tl.x, br.x, step) {
+                    let sx = view.to_screen(v2(ix as f32 * step, 0.)).x;
                     let l = (v2(sx, 0.), v2(sx, h));
-                    if ((x / step).round() as i64).rem_euclid(5) == 0 { major.push(l) } else { minor.push(l) }
-                    x += step;
+                    if ix.rem_euclid(5) == 0 { major.push(l) } else { minor.push(l) }
                 }
-                let mut y = y0;
-                while y < br.y {
-                    let sy = view.to_screen(v2(0., y)).y;
+                for iy in grid_indices(tl.y, br.y, step) {
+                    let sy = view.to_screen(v2(0., iy as f32 * step)).y;
                     let l = (v2(0., sy), v2(w, sy));
-                    if ((y / step).round() as i64).rem_euclid(5) == 0 { major.push(l) } else { minor.push(l) }
-                    y += step;
+                    if iy.rem_euclid(5) == 0 { major.push(l) } else { minor.push(l) }
                 }
                 paint_lines(&minor, color(theme::canvas(0xeef0f5)), window);
                 paint_lines(&major, color(theme::canvas(0xdde1ea)), window);
@@ -346,13 +349,12 @@ fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
             if step * z < 6.0 {
                 return;
             }
-            let mut lines = Vec::new();
-            let mut y = (tl.y / step).floor() * step;
-            while y < br.y {
-                let sy = view.to_screen(v2(0., y)).y;
-                lines.push((v2(0., sy), v2(w, sy)));
-                y += step;
-            }
+            let lines: Vec<_> = grid_indices(tl.y, br.y, step)
+                .map(|i| {
+                    let sy = view.to_screen(v2(0., i as f32 * step)).y;
+                    (v2(0., sy), v2(w, sy))
+                })
+                .collect();
             paint_lines(&lines, color(theme::canvas(0xc9dcf5)), window);
             let mx = view.to_screen(v2(-48., 0.)).x;
             if mx > 0.0 && mx < w {
@@ -366,24 +368,22 @@ fn paint_paper(paper: Paper, view: &View, w: f32, h: f32, window: &mut Window) {
             }
             let t = (30f32).to_radians().tan();
             let dx = l * 30f32.to_radians().cos();
-            let mut lines = Vec::new();
-            let mut x = (tl.x / dx).floor() * dx;
-            while x < br.x {
-                let sx = view.to_screen(v2(x, 0.)).x;
-                lines.push((v2(sx, 0.), v2(sx, h)));
-                x += dx;
-            }
+            let mut lines: Vec<_> = grid_indices(tl.x, br.x, dx)
+                .map(|i| {
+                    let sx = view.to_screen(v2(i as f32 * dx, 0.)).x;
+                    (v2(sx, 0.), v2(sx, h))
+                })
+                .collect();
             let corners = [tl, v2(br.x, tl.y), br, v2(tl.x, br.y)];
             for sign in [1.0f32, -1.0] {
                 let cs = corners.map(|q| q.y - sign * t * q.x);
                 let c_min = cs.iter().cloned().fold(f32::MAX, f32::min);
                 let c_max = cs.iter().cloned().fold(f32::MIN, f32::max);
-                let mut c = (c_min / l).floor() * l;
-                while c <= c_max {
+                for i in grid_indices(c_min, c_max + l, l) {
+                    let c = i as f32 * l;
                     let a = view.to_screen(v2(tl.x, sign * t * tl.x + c));
                     let b = view.to_screen(v2(br.x, sign * t * br.x + c));
                     lines.push((a, b));
-                    c += l;
                 }
             }
             paint_lines(&lines, color(theme::canvas(0xe3e6ee)), window);

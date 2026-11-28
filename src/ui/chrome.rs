@@ -26,11 +26,13 @@ impl Whiteboard {
             .child(div().w(px(1.)).h(px(20.)).mx(px(3.)).bg(color(ISLAND_BORDER)))
             .child(option_button("side-layers", side == Some(Side::Layers)).px(px(8.)).child("Layers").on_click(cx.listener(
                 |this, _, _, cx| {
+                    this.end_preview();
                     this.side = if this.side == Some(Side::Layers) { None } else { Some(Side::Layers) };
                     cx.notify();
                 },
             )))
             .child(toggle("side-library", side == Some(Side::Library), Icon::Books).on_click(cx.listener(|this, _, _, cx| {
+                this.end_preview();
                 this.side = if this.side == Some(Side::Library) { None } else { Some(Side::Library) };
                 cx.notify();
             })))
@@ -62,7 +64,7 @@ impl Whiteboard {
                     .text_color(gpui::white())
                     .text_size(px(12.))
                     .hover(|d| d.opacity(0.9))
-                    .child(icon(Icon::Play, 0xffffff, 12.))
+                    .child(icon(Icon::Play, if self.dark { TEXT } else { 0xffffff }, 12.))
                     .child("Present")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.start_presenting(cx);
@@ -101,7 +103,7 @@ impl Whiteboard {
                     .gap(px(8.))
                     .px(px(12.))
                     .py(px(6.))
-                    .border_color(paint::color(ACCENT))
+                    .border_color(color(ACCENT))
                     .child(div().text_size(px(13.)).child(format!("Previewing the version from {at} (read-only)")))
                     .child(
                         div()
@@ -235,6 +237,7 @@ impl Whiteboard {
         };
         let zoom_pct = format!("{:.0}%", self.view().zoom * 100.0);
         let doc = self.doc();
+        let previewing = self.preview.is_some();
         div()
             .absolute()
             .bottom(px(16.))
@@ -264,18 +267,24 @@ impl Whiteboard {
                     .items_center()
                     .child(
                         btn("undo")
-                            .opacity(if doc.undo.is_empty() { 0.4 } else { 1.0 })
+                            .opacity(if previewing || doc.undo.is_empty() { 0.4 } else { 1.0 })
                             .child(icon(Icon::Undo, TEXT, 18.))
                             .on_click(cx.listener(|this, _, _, cx| {
+                                if this.preview.is_some() {
+                                    return;
+                                }
                                 this.undo();
                                 cx.notify();
                             })),
                     )
                     .child(
                         btn("redo")
-                            .opacity(if doc.redo.is_empty() { 0.4 } else { 1.0 })
+                            .opacity(if previewing || doc.redo.is_empty() { 0.4 } else { 1.0 })
                             .child(icon(Icon::Redo, TEXT, 18.))
                             .on_click(cx.listener(|this, _, _, cx| {
+                                if this.preview.is_some() {
+                                    return;
+                                }
                                 this.redo();
                                 cx.notify();
                             })),
@@ -431,6 +440,7 @@ impl Whiteboard {
                     })))
                     .child(sep())
                     .child(item("present-menu", "Present frames".into(), "F5").on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
                         this.start_presenting(cx);
                         cx.notify();
                     })))

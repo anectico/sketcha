@@ -121,12 +121,12 @@ impl Whiteboard {
     pub(crate) fn select_down(&mut self, ev: &MouseDownEvent, w: V2, was_editing: bool, window: &mut Window) {
         if let Some((id, corner)) = self.handle_at(w) {
             let original = self.get(id).unwrap().clone();
+            self.begin();
             if original.shape.is_linear() {
                 let el = self.get_mut(id).unwrap();
                 el.start_bind = None;
                 el.end_bind = None;
             }
-            self.begin();
             self.drag = Drag::Resizing { id, corner, original };
             return;
         }
@@ -185,6 +185,7 @@ impl Whiteboard {
                 self.expand_groups();
             }
             if self.selected.contains(&id) {
+                self.begin();
                 let sel = self.selected.clone();
                 for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
                     if el.start_bind.is_some_and(|b| !sel.contains(&b)) {
@@ -234,7 +235,6 @@ impl Whiteboard {
                     .map(|e| e.bounds())
                     .reduce(|a, b| a.union(&b))
                     .unwrap_or(Rect { min: w, max: w });
-                self.begin();
                 self.drag = Drag::Moving { start: w, originals, bounds };
             }
         } else if ev.click_count >= 2 && !was_editing {
@@ -243,6 +243,7 @@ impl Whiteboard {
             if !ev.modifiers.shift {
                 self.selected.clear();
             }
+            self.marquee_base = self.selected.clone();
             self.drag = Drag::Marquee { start: w, current: w };
         }
     }
@@ -251,8 +252,7 @@ impl Whiteboard {
         let tol = 9.0 / self.view().zoom;
         let partial = self.eraser_partial;
         let mut changed = false;
-        let mut new_strokes: Vec<Element> = Vec::new();
-        let mut remove: Vec<u64> = Vec::new();
+        let mut replacements: Vec<(u64, Vec<Element>)> = Vec::new();
         let doc = self.doc();
         let hits: Vec<u64> = doc
             .elements
@@ -274,9 +274,13 @@ impl Whiteboard {
                         dense.push((w2[0].lerp(w2[1], t), pr(k) + (pr(k + 1) - pr(k)) * t));
                     }
                 }
+                let reach = tol + el.style.width * 0.5;
+                if dense.iter().all(|p| (p.0 - w).len() > reach) {
+                    continue;
+                }
                 let mut runs: Vec<Vec<(V2, f32)>> = vec![Vec::new()];
                 for p in &dense {
-                    if (p.0 - w).len() <= tol {
+                    if (p.0 - w).len() <= reach {
                         if !runs.last().unwrap().is_empty() {
                             runs.push(Vec::new());
                         }
@@ -285,25 +289,29 @@ impl Whiteboard {
                     }
                 }
                 runs.retain(|r| r.len() >= 2);
-                remove.push(id);
-                for r in runs {
-                    let mut e = el.clone();
-                    e.points = r.iter().map(|p| p.0).collect();
-                    e.pressures = if has_p { r.iter().map(|p| p.1).collect() } else { Vec::new() };
-                    new_strokes.push(e);
-                }
+                let pieces = runs
+                    .into_iter()
+                    .map(|r| {
+                        let mut e = el.clone();
+                        e.points = r.iter().map(|p| p.0).collect();
+                        e.pressures = if has_p { r.iter().map(|p| p.1).collect() } else { Vec::new() };
+                        e
+                    })
+                    .collect();
+                replacements.push((id, pieces));
                 changed = true;
             } else if !self.erasing.contains(&id) {
                 self.erasing.push(id);
             }
         }
-        if changed {
-            self.doc_mut().elements.retain(|e| !remove.contains(&e.id));
-            for mut e in new_strokes {
-                let d = self.doc_mut();
+        let d = self.doc_mut();
+        for (id, mut pieces) in replacements {
+            for e in &mut pieces {
                 e.id = d.next_id;
                 d.next_id += 1;
-                d.elements.push(e);
+            }
+            if let Some(i) = d.elements.iter().position(|e| e.id == id) {
+                d.elements.splice(i..=i, pieces);
             }
         }
         changed
@@ -446,12 +454,14 @@ impl Whiteboard {
                 *current = w;
                 let r = Rect::from_points(*start, w);
                 let doc = self.doc();
-                self.selected = doc
-                    .elements
-                    .iter()
-                    .filter(|e| doc.is_editable(e) && r.contains_rect(&e.bounds()))
-                    .map(|e| e.id)
-                    .collect();
+                let mut selected = self.marquee_base.clone();
+                selected.extend(
+                    doc.elements
+                        .iter()
+                        .filter(|e| doc.is_editable(e) && r.contains_rect(&e.bounds()) && !self.marquee_base.contains(&e.id))
+                        .map(|e| e.id),
+                );
+                self.selected = selected;
                 self.expand_groups();
             }
             Drag::Panning { last } => {
@@ -497,17 +507,35 @@ impl Whiteboard {
                 }
             }
             Drag::Moving { originals, .. } => {
-                let originals = originals.clone();
                 let changed = originals
                     .iter()
                     .any(|(id, pts)| self.get(*id).is_some_and(|e| e.points != *pts));
-                if changed { self.commit() } else { self.pending = None }
+                if changed {
+                    self.commit();
+                } else if let Some(s) = self.pending.take() {
+                    self.doc_mut().elements = s.elements;
+                }
             }
-            Drag::Resizing { .. } => self.commit(),
+            Drag::Resizing { id, original, .. } => {
+                let unchanged = self.get(id).is_some_and(|e| {
+                    let sizes = |el: &Element| el.table.as_ref().map(|t| (t.cols.clone(), t.rows.clone()));
+                    e.points == original.points && e.style.font_size == original.style.font_size && sizes(e) == sizes(&original)
+                });
+                if unchanged {
+                    if let Some(el) = self.get_mut(id) {
+                        *el = original;
+                    }
+                    self.pending = None;
+                } else {
+                    self.commit();
+                }
+            }
             Drag::Erasing { changed } => {
                 let erasing = std::mem::take(&mut self.erasing);
                 self.doc_mut().elements.retain(|e| !erasing.contains(&e.id));
-                self.selected.retain(|id| !erasing.contains(id));
+                let doc = self.doc();
+                let alive: HashSet<u64> = doc.elements.iter().map(|e| e.id).collect();
+                self.selected.retain(|id| alive.contains(id));
                 if changed || !erasing.is_empty() { self.commit() } else { self.pending = None }
             }
         }

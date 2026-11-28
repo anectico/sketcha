@@ -179,6 +179,9 @@ impl Whiteboard {
     }
 
     pub fn set_paper(&mut self, p: Paper) {
+        if self.preview.is_some() || self.doc().paper == p {
+            return;
+        }
         self.doc_mut().paper = p;
         self.dirty = true;
     }

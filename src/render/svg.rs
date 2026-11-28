@@ -142,7 +142,7 @@ impl Writer<'_> {
             };
             let style_at = |i: usize| -> Mark {
                 let m = t.marks[line.start + i];
-                if code { Mark { color: colors[i], highlight: None, bold: false } } else { m }
+                if code { Mark { color: colors[i], highlight: None, bold: m.bold } } else { m }
             };
             let top = origin.y + li as f32 * lh;
             let mut x = origin.x;
@@ -290,7 +290,7 @@ pub fn export(
                 let f = font(UI_FONT);
                 let (asc, desc) = w.m.ascent_descent(&f, FRAME_LABEL_FS);
                 let base = r.min.y + r.size().y / 2.0 + (asc - desc) / 2.0;
-                w.run(&el.text.to_string(), &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x868e96, 1.0, None);
+                w.run(&el.text.to_string(), &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x6c6c80, 1.0, None);
             }
             Shape::Math => {
                 if let Some((_, l)) = math.get(&el.id) {

@@ -21,5 +21,4 @@ if [[ "$PROFILE" == release ]]; then
 fi
 RAW=$(wc -c < "$WASM")
 GZ=$(gzip -9 -c "$WASM" | wc -c)
-printf "wasm: %.1f MB raw, %.1f MB gzipped (what users download from a typical host)\n" \
-  "$(echo "$RAW/1048576" | bc -l)" "$(echo "$GZ/1048576" | bc -l)"
+awk -v raw="$RAW" -v gz="$GZ" 'BEGIN { printf "wasm: %.1f MB raw, %.1f MB gzipped (what users download from a typical host)\n", raw / 1048576, gz / 1048576 }'

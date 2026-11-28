@@ -14,7 +14,8 @@ impl Whiteboard {
     pub fn table_op(&mut self, op: &str) {
         let Some((id, cell)) = self.table_target() else { return };
         let fs = self.get(id).unwrap().style.font_size;
-        let snap = self.snapshot();
+        let editing_snapshot = self.editing.as_mut().and_then(|ed| ed.snapshot.take());
+        let snap = editing_snapshot.unwrap_or_else(|| self.snapshot());
         let el = self.get_mut(id).unwrap();
         let t = el.table.as_mut().unwrap();
         let (r, c) = cell.unwrap_or((t.rows.len() - 1, t.cols.len() - 1));
@@ -28,7 +29,9 @@ impl Whiteboard {
         }
         let (rows, cols) = (t.rows.len(), t.cols.len());
         self.push_undo(snap);
+        let after = self.snapshot();
         if let Some(ed) = &mut self.editing {
+            ed.snapshot = Some(after);
             if let Target::Cell(_, r, c) = &mut ed.target {
                 *r = (*r).min(rows - 1);
                 *c = (*c).min(cols - 1);

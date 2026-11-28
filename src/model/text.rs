@@ -72,8 +72,13 @@ impl RichText {
         self.chars.iter().all(|c| c.is_whitespace())
     }
 
+    fn clamp(&self, r: Range<usize>) -> Range<usize> {
+        let end = r.end.min(self.len());
+        r.start.min(end)..end
+    }
+
     pub fn slice(&self, r: Range<usize>) -> String {
-        self.chars[r].iter().collect()
+        self.chars[self.clamp(r)].iter().collect()
     }
 
     pub fn runs(&self) -> Vec<(Range<usize>, Mark)> {
@@ -101,12 +106,13 @@ impl RichText {
     }
 
     pub fn line_col(&self, idx: usize) -> (usize, usize) {
-        for (i, l) in self.lines().iter().enumerate() {
-            if idx <= l.end {
-                return (i, idx - l.start);
-            }
-        }
-        (0, 0)
+        let lines = self.lines();
+        let idx = idx.min(self.len());
+        lines
+            .iter()
+            .enumerate()
+            .find(|(_, l)| idx <= l.end)
+            .map_or((lines.len() - 1, lines[lines.len() - 1].len()), |(i, l)| (i, idx - l.start))
     }
 
     pub fn index_at(&self, line: usize, col: usize) -> usize {
@@ -125,7 +131,7 @@ impl RichText {
     }
 
     pub fn delete(&mut self, r: Range<usize>) {
-        let r = r.start.min(self.len())..r.end.min(self.len());
+        let r = self.clamp(r);
         self.chars.drain(r.clone());
         self.marks.drain(r);
     }
@@ -136,6 +142,7 @@ impl RichText {
     }
 
     pub fn apply(&mut self, r: Range<usize>, f: impl Fn(&mut Mark)) {
+        let r = self.clamp(r);
         for m in &mut self.marks[r] {
             f(m);
         }
@@ -248,10 +255,10 @@ pub fn parse_table(s: &str) -> Option<(Vec<Vec<String>>, bool)> {
     if lines.is_empty() {
         return None;
     }
-    if lines.iter().any(|l| l.contains('\t')) {
+    if lines.iter().any(|l| l.trim_start().contains('\t')) {
         let rows: Vec<Vec<String>> =
             lines.iter().map(|l| l.split('\t').map(|c| c.trim().to_string()).collect()).collect();
-        if rows.len() >= 1 && rows.iter().any(|r| r.len() >= 2) {
+        if rows.iter().any(|r| r.len() >= 2) {
             return Some((rows, true));
         }
         return None;

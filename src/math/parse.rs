@@ -295,7 +295,7 @@ impl Parser {
                 }
                 _ => {}
             }
-            out.push(c);
+            out.push(if c.is_whitespace() { ' ' } else { c });
         }
         out
     }
@@ -382,8 +382,12 @@ impl Parser {
                         other => (Box::new(other), None, None),
                     };
                     let p = sym(&primes, Class::Ord, MFont::Upright);
-                    let sup = Some(Box::new(match sup {
-                        Some(s) => Node::Group(vec![p, *s]),
+                    let sup = Some(Box::new(match sup.map(|s| *s) {
+                        Some(Node::Group(mut g)) => {
+                            g.insert(0, p);
+                            Node::Group(g)
+                        }
+                        Some(s) => Node::Group(vec![p, s]),
                         None => p,
                     }));
                     base = Node::Scripts { base: b, sup, sub };
@@ -555,6 +559,7 @@ impl Parser {
             " " | "enspace" => Node::Space(0.5),
             "displaystyle" | "textstyle" | "limits" | "nolimits" | "left." | "big" | "Big" | "bigg"
             | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" => Node::Group(vec![]),
+            n if n.chars().next().is_some_and(char::is_whitespace) => Node::Space(0.5),
             _ => Node::Sym { text: format!("\\{name}"), font: MFont::Upright, class: Class::Ord, error: true },
         }
     }
@@ -572,9 +577,13 @@ impl Parser {
             self.skip_ws();
             match self.peek() {
                 Some('&') => self.i += 1,
-                Some('\\') => match self.read_command().as_str() {
-                    "\\" | "cr" => rows.push(vec![]),
-                    "end" => {
+                Some('\\') => match self.peek_command().as_deref() {
+                    Some("\\" | "cr") => {
+                        self.read_command();
+                        rows.push(vec![]);
+                    }
+                    Some("end") => {
+                        self.read_command();
                         self.read_raw_group();
                         break;
                     }

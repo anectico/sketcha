@@ -52,7 +52,7 @@ impl Whiteboard {
                     if blank {
                         self.get_mut(id).unwrap().text = RichText::from("Frame");
                     }
-                    self.push_undo(ed.snapshot.unwrap());
+                    self.push_edit_undo(ed.snapshot.unwrap(), id);
                     self.dirty = true;
                     return;
                 }
@@ -74,9 +74,9 @@ impl Whiteboard {
                         el.text = RichText::default();
                     }
                 }
-                self.push_undo(ed.snapshot.unwrap());
+                self.push_edit_undo(ed.snapshot.unwrap(), id);
             }
-            Target::Cell(..) => self.push_undo(ed.snapshot.unwrap()),
+            Target::Cell(id, ..) => self.push_edit_undo(ed.snapshot.unwrap(), id),
             Target::BoardName(i) => {
                 if !ed.buffer.is_blank() {
                     self.boards[i].name = ed.buffer.to_string().trim().to_string();
@@ -93,6 +93,18 @@ impl Whiteboard {
         }
         self.dirty = true;
         self.update_bindings();
+    }
+
+    fn push_edit_undo(&mut self, snap: Snapshot, id: u64) {
+        let unchanged = snap
+            .elements
+            .iter()
+            .find(|e| e.id == id)
+            .zip(self.get(id))
+            .is_some_and(|(before, now)| before.shape == now.shape && before.text == now.text && before.table == now.table);
+        if !unchanged {
+            self.push_undo(snap);
+        }
     }
 
     pub(crate) fn insert_text(&mut self, s: &str) {
@@ -124,6 +136,7 @@ impl Whiteboard {
         ed.caret = sel.start;
         ed.anchor = sel.start;
         ed.typing = None;
+        self.dirty = true;
     }
 
     pub(crate) fn delete_forward(&mut self) {
@@ -140,6 +153,8 @@ impl Whiteboard {
         let ed = self.editing.as_mut().unwrap();
         ed.caret = sel.start;
         ed.anchor = sel.start;
+        ed.typing = None;
+        self.dirty = true;
     }
 
     pub(crate) fn move_caret(&mut self, key: &str, extend: bool, word: bool) {
@@ -232,7 +247,7 @@ impl Whiteboard {
         };
         let shaped = window.text_system().shape_line(SharedString::from(s.clone()), px(fs), &[run], None);
         let byte = shaped.closest_index_for_x(px(w.x - origin.x));
-        Some(line.start + s[..byte.min(s.len())].chars().count())
+        Some(line.start + s.char_indices().take_while(|(i, _)| *i < byte).count())
     }
 
     pub(crate) fn inside_edit(&self, w: V2) -> bool {

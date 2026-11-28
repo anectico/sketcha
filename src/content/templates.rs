@@ -215,8 +215,8 @@ fn slides() -> Doc {
     b.text(x3 + 60., 50., "Example", 40., 0x1971c2);
     let tri = b.add(Shape::Line, vec![v2(x3 + 120., 420.), v2(x3 + 420., 420.)], Style::default());
     let _ = tri;
-    b.add(Shape::Line, vec![v2(x3 + 420., 420.), v2(x3 + 420., 200.)], Style::default());
-    b.add(Shape::Line, vec![v2(x3 + 420., 200.), v2(x3 + 120., 420.)], Style::default());
+    b.add(Shape::Line, vec![v2(x3 + 420., 420.), v2(x3 + 420., 195.)], Style::default());
+    b.add(Shape::Line, vec![v2(x3 + 420., 195.), v2(x3 + 120., 420.)], Style::default());
     b.text(x3 + 250., 430., "4", 24., 0x1e1e1e);
     b.text(x3 + 432., 295., "3", 24., 0x1e1e1e);
     b.text(x3 + 230., 270., "c", 24., 0xe03131);

@@ -51,7 +51,7 @@ pub fn welcome_board() -> Doc {
     ]);
 
     let rows = [
-        ["Most wanted", "👍", "Here"],
+        ["Most wanted", "Votes", "Here"],
         ["Tables", "260", "yes"],
         ["Highlight words", "185", "yes"],
         ["Colour text ranges", "145", "yes"],
