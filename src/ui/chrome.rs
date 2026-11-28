@@ -26,6 +26,9 @@ impl Whiteboard {
                     .px(px(8.))
                     .child(format!("{} ▾", paper.label()))
                     .on_click(cx.listener(|this, _, _, cx| {
+                        if this.preview.is_some() {
+                            return;
+                        }
                         this.menu = if this.menu == Some(Menu::Paper) { None } else { Some(Menu::Paper) };
                         cx.notify();
                     })),
@@ -352,7 +355,7 @@ impl Whiteboard {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
                         this.switch_board(i);
-                        if ev.click_count >= 2 {
+                        if ev.click_count >= 2 && this.preview.is_none() {
                             this.start_editing(Target::BoardName(i), false);
                         }
                         window.focus(&this.focus, cx);

@@ -91,10 +91,17 @@ pub struct TextPaint {
     pub origin: V2,
     pub kind: TextKind,
     pub font_size: f32,
+    pub clip: Option<Rect>,
 }
 
 pub fn element_texts(el: &Element) -> Vec<TextPaint> {
-    let block = |text: &RichText, origin: V2, kind: TextKind| TextPaint { text: text.clone(), origin, kind, font_size: el.style.font_size };
+    let block = |text: &RichText, origin: V2, kind: TextKind| TextPaint {
+        text: text.clone(),
+        origin,
+        kind,
+        font_size: el.style.font_size,
+        clip: None,
+    };
     match el.shape {
         Shape::Text => vec![block(&el.text, el.points[0], TextKind::Hand(el.style.stroke, false))],
         Shape::Code => {
@@ -109,7 +116,9 @@ pub fn element_texts(el: &Element) -> Vec<TextPaint> {
                 for (c, cell) in row.iter().enumerate() {
                     if cell.len() > 0 {
                         let kind = TextKind::Hand(el.style.stroke, t.header && r == 0);
-                        out.push(block(cell, el.points[0] + t.cell_origin(r, c) + pad, kind));
+                        let cell_min = el.points[0] + t.cell_origin(r, c);
+                        let cell_rect = Rect { min: cell_min, max: cell_min + v2(t.cols[c], t.rows[r]) };
+                        out.push(TextPaint { clip: Some(cell_rect), ..block(cell, cell_min + pad, kind) });
                     }
                 }
             }
@@ -292,20 +301,24 @@ fn hand_line_runs(t: &RichText, line: std::ops::Range<usize>, base: u32, bold_al
     runs
 }
 
-fn code_line_runs(text: &str, alpha: f32) -> Vec<TextRun> {
+fn code_line_runs(t: &RichText, line: std::ops::Range<usize>, text: &str, alpha: f32) -> Vec<TextRun> {
     let mut colors = vec![CODE_FG; text.len()];
     for (r, c) in highlight_code_line(text) {
         colors[r].fill(c);
     }
     let mut runs: Vec<TextRun> = Vec::new();
     let mut last = None;
-    for (b, ch) in text.char_indices() {
-        let c = colors[b];
+    for ((b, ch), i) in text.char_indices().zip(line) {
+        let style = (colors[b], t.marks[i].bold);
         match runs.last_mut() {
-            Some(run) if last == Some(c) => run.len += ch.len_utf8(),
+            Some(run) if last == Some(style) => run.len += ch.len_utf8(),
             _ => {
-                runs.push(text_run(ch.len_utf8(), font(crate::app::MONO_FONT), color_a(c, alpha)));
-                last = Some(c);
+                let mut f = font(crate::app::MONO_FONT);
+                if style.1 {
+                    f.weight = FontWeight::BOLD;
+                }
+                runs.push(text_run(ch.len_utf8(), f, color_a(style.0, alpha)));
+                last = Some(style);
             }
         }
     }
@@ -338,10 +351,15 @@ fn paint_thumbnail_clipped(els: &[Element], b: Bounds<Pixels>, window: &mut Wind
 }
 
 fn paint_text(t: &TextPaint, alpha: f32, view: &View, window: &mut Window, cx: &mut App) {
-    let fs = t.font_size * view.zoom;
-    if fs < 2.0 {
+    if t.font_size * view.zoom < 2.0 {
         return;
     }
+    let mask = t.clip.map(|r| ContentMask { bounds: rect_bounds(view.to_screen(r.min), view.to_screen(r.max)) });
+    window.with_content_mask(mask, |window| paint_text_lines(t, alpha, view, window, cx));
+}
+
+fn paint_text_lines(t: &TextPaint, alpha: f32, view: &View, window: &mut Window, cx: &mut App) {
+    let fs = t.font_size * view.zoom;
     let line_h = t.font_size * crate::model::scene::TEXT_LINE_HEIGHT;
     for (i, line) in t.text.lines().into_iter().enumerate() {
         if line.is_empty() {
@@ -349,7 +367,7 @@ fn paint_text(t: &TextPaint, alpha: f32, view: &View, window: &mut Window, cx: &
         }
         let text = t.text.slice(line.clone());
         let runs = match t.kind {
-            TextKind::Code => code_line_runs(&text, alpha),
+            TextKind::Code => code_line_runs(&t.text, line, &text, alpha),
             TextKind::Hand(base, bold) => hand_line_runs(&t.text, line, base, bold, alpha),
         };
         let shaped = window.text_system().shape_line(SharedString::from(text), px(fs), &runs, None);

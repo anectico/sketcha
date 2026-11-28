@@ -163,6 +163,44 @@ impl RichText {
         self.chars[..ci.min(self.len())].iter().map(|c| c.len_utf16()).sum()
     }
 
+    fn regional_run_before(&self, idx: usize) -> usize {
+        self.chars[..idx].iter().rev().take_while(|c| is_regional_indicator(**c)).count()
+    }
+
+    fn joins_previous(&self, idx: usize) -> bool {
+        idx > 0 && (extends_cluster(self.chars[idx]) || self.chars[idx - 1] == ZERO_WIDTH_JOINER)
+    }
+
+    pub fn prev_cluster(&self, idx: usize) -> usize {
+        let mut i = idx.min(self.len());
+        if i == 0 {
+            return 0;
+        }
+        i -= 1;
+        while self.joins_previous(i) {
+            i -= 1;
+        }
+        if is_regional_indicator(self.chars[i]) && self.regional_run_before(i) % 2 == 1 {
+            i -= 1;
+        }
+        i
+    }
+
+    pub fn next_cluster(&self, idx: usize) -> usize {
+        let mut i = idx.min(self.len());
+        if i == self.len() {
+            return i;
+        }
+        let flag_pair = is_regional_indicator(self.chars[i])
+            && self.chars.get(i + 1).is_some_and(|c| is_regional_indicator(*c))
+            && self.regional_run_before(i) % 2 == 0;
+        i += if flag_pair { 2 } else { 1 };
+        while i < self.len() && self.joins_previous(i) {
+            i += 1;
+        }
+        i
+    }
+
     pub fn word_at(&self, idx: usize) -> Range<usize> {
         let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
         let mut s = idx.min(self.len());
@@ -175,6 +213,27 @@ impl RichText {
         }
         s..e
     }
+}
+
+const ZERO_WIDTH_JOINER: char = '\u{200d}';
+
+fn is_regional_indicator(c: char) -> bool {
+    matches!(c, '\u{1f1e6}'..='\u{1f1ff}')
+}
+
+fn extends_cluster(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036f}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+            | '\u{20d0}'..='\u{20ff}'
+            | ZERO_WIDTH_JOINER
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{fe20}'..='\u{fe2f}'
+            | '\u{1f3fb}'..='\u{1f3ff}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 pub const CODE_BG: u32 = 0x1e1e2e;
@@ -340,5 +399,6 @@ pub fn parse_table(s: &str) -> Option<(Vec<Vec<String>>, bool)> {
         rows.push(t.split('|').map(|c| c.trim().to_string()).collect::<Vec<_>>());
     }
     let piped = lines.iter().all(|l| l.trim_start().starts_with('|'));
-    ((piped && rows.iter().any(|r| r.len() >= 2)) || header).then_some((rows, header))
+    let tabular = (piped && rows.iter().any(|r| r.len() >= 2)) || header;
+    (tabular && !rows.is_empty()).then_some((rows, header))
 }

@@ -489,10 +489,9 @@ const MAX_COORD: f32 = 1e8;
 pub fn fix_ids(d: &mut Doc) {
     let mut seen_layers = HashSet::new();
     d.layers.retain(|l| l.id <= MAX_LAYER_ID && seen_layers.insert(l.id));
-    let mut seen = HashSet::new();
     d.elements.retain_mut(|e| {
         let in_range = e.points.iter().all(|p| p.x.abs() <= MAX_COORD && p.y.abs() <= MAX_COORD);
-        if !e.is_finite() || !in_range || !seen.insert(e.id) {
+        if !e.is_finite() || !in_range {
             return false;
         }
         let s = &mut e.style;
@@ -516,6 +515,16 @@ pub fn fix_ids(d: &mut Doc) {
             let p = e.points[0];
             e.points.push(p);
         }
+        if e.shape != Shape::Table {
+            e.table = None;
+        }
+        if e.shape != Shape::Image {
+            e.file = None;
+        }
+        if !e.shape.is_linear() {
+            e.start_bind = None;
+            e.end_bind = None;
+        }
         match e.shape {
             Shape::Table => {
                 let Some(t) = &mut e.table else { return false };
@@ -532,22 +541,24 @@ pub fn fix_ids(d: &mut Doc) {
                 }
                 true
             }
-            Shape::Image => e.file.as_ref().is_some_and(|f| f.len() <= 64 && f.chars().all(|c| c.is_ascii_hexdigit())),
-            _ => {
-                e.file = None;
-                true
-            }
+            Shape::Image => e.file.as_ref().is_some_and(|f| matches!(f.len(), 16 | 32) && f.chars().all(|c| c.is_ascii_hexdigit())),
+            _ => true,
         }
     });
-    let ids: HashSet<u64> = d.elements.iter().map(|e| e.id).collect();
+    let mut bindable = HashMap::new();
+    for e in &d.elements {
+        bindable.entry(e.id).or_insert(e.shape.bindable());
+    }
     for e in &mut d.elements {
         let own = e.id;
-        let valid = |b: &u64| *b != own && ids.contains(b);
+        let valid = |b: &u64| *b != own && bindable.get(b) == Some(&true);
         e.start_bind = e.start_bind.filter(valid);
         e.end_bind = e.end_bind.filter(valid);
     }
+    let mut seen = HashSet::new();
+    let unique = d.elements.iter().all(|e| seen.insert(e.id));
     let max = d.elements.iter().flat_map(|e| std::iter::once(e.id).chain(e.group)).max().unwrap_or(0);
-    if max >= MAX_ID || d.next_id >= MAX_ID {
+    if !unique || max >= MAX_ID || d.next_id >= MAX_ID {
         renumber(d);
     } else {
         d.next_id = d.next_id.max(max + 1);
@@ -578,11 +589,14 @@ pub fn fix_ids(d: &mut Doc) {
 }
 
 fn renumber(d: &mut Doc) {
-    let ids: HashMap<u64, u64> = d.elements.iter().zip(1..).map(|(e, new)| (e.id, new)).collect();
-    let mut next = ids.len() as u64 + 1;
+    let mut ids: HashMap<u64, u64> = HashMap::new();
+    for (e, new) in d.elements.iter().zip(1..) {
+        ids.entry(e.id).or_insert(new);
+    }
+    let mut next = d.elements.len() as u64 + 1;
     let mut groups = HashMap::new();
-    for e in &mut d.elements {
-        e.id = ids[&e.id];
+    for (e, new) in d.elements.iter_mut().zip(1..) {
+        e.id = new;
         e.start_bind = e.start_bind.and_then(|b| ids.get(&b).copied());
         e.end_bind = e.end_bind.and_then(|b| ids.get(&b).copied());
         e.group = e.group.map(|g| {

@@ -61,6 +61,9 @@ impl Whiteboard {
     }
 
     pub fn selection_to_active_layer(&mut self) {
+        if !self.active_layer_editable() {
+            return;
+        }
         self.finish_editing();
         let sel = self.selected.clone();
         let layer = self.doc().active_layer;

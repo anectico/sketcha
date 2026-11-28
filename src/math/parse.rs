@@ -286,11 +286,14 @@ impl Parser {
 
     pub(crate) fn read_raw_group(&mut self) -> String {
         self.skip_ws();
-        if self.peek() != Some('{') {
-            return self.peek().map(|c| {
+        match self.peek() {
+            Some('{') => {}
+            None | Some('}' | '&') => return String::new(),
+            Some('\\') => return format!("\\{}", self.read_command()),
+            Some(c) => {
                 self.i += 1;
-                c.to_string()
-            }).unwrap_or_default();
+                return c.to_string();
+            }
         }
         self.i += 1;
         let mut depth = 1;
@@ -411,7 +414,14 @@ impl Parser {
                             None => arg,
                         }));
                     } else {
-                        sub = Some(Box::new(arg));
+                        sub = Some(Box::new(match sub.map(|s| *s) {
+                            Some(Node::Group(mut g)) => {
+                                g.push(arg);
+                                Node::Group(g)
+                            }
+                            Some(earlier) => Node::Group(vec![earlier, arg]),
+                            None => arg,
+                        }));
                     }
                     base = Node::Scripts { base: b, sup, sub };
                 }
@@ -648,7 +658,9 @@ impl Parser {
 
     pub(crate) fn parse_env(&mut self) -> Node {
         let env = self.read_raw_group();
-        let spec: Vec<char> = if env == "array" { array_columns(&self.read_raw_group()) } else { Vec::new() };
+        self.skip_ws();
+        let has_spec = env == "array" && self.peek() == Some('{');
+        let spec: Vec<char> = if has_spec { array_columns(&self.read_raw_group()) } else { Vec::new() };
         let mut rows: Vec<Vec<Node>> = vec![vec![]];
         loop {
             let cell = self.parse_row(false);
@@ -669,7 +681,6 @@ impl Parser {
                     }
                     _ => break,
                 },
-                Some('}') => self.i += 1,
                 _ => break,
             }
         }

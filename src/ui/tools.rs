@@ -191,7 +191,8 @@ impl Whiteboard {
             panel = panel.child(section(if only_text { "Text color" } else { "Stroke" }).child(stroke_row));
         }
 
-        if text_ctx {
+        let can_mark = self.editing_marks() || !self.selected.is_empty();
+        if text_ctx && can_mark {
             let mut hl_row = div().flex().gap(px(4.));
             for c in HIGHLIGHTS.into_iter().filter(|_| !code_only) {
                 let active = mark.map_or(c.is_none(), |m| m.highlight == c);
@@ -214,7 +215,9 @@ impl Whiteboard {
                     })),
             );
             panel = panel.child(section(if code_only { "Bold" } else { "Highlight · Bold" }).child(hl_row));
+        }
 
+        if text_ctx {
             let mut f_row = div().flex().gap(px(4.));
             for (label, fsz) in FONT_SIZES {
                 f_row = f_row.child(
@@ -251,7 +254,10 @@ impl Whiteboard {
                     cx.notify();
                 }))
             };
-            let header_on = self.table_target().and_then(|(id, _)| self.get(id)).is_some_and(|e| e.table.as_ref().unwrap().header);
+            let table = self.table_target().and_then(|(id, _)| self.get(id)).and_then(|e| e.table.as_ref());
+            let header_on = table.is_some_and(|t| t.header);
+            let can_remove_row = table.is_some_and(|t| t.rows.len() > 1);
+            let can_remove_col = table.is_some_and(|t| t.cols.len() > 1);
             panel = panel.child(
                 section(if cell.is_some() { "Table (at cursor)" } else { "Table" }).child(
                     div()
@@ -260,8 +266,8 @@ impl Whiteboard {
                         .gap(px(4.))
                         .child(op("row+", "+ Row", cx))
                         .child(op("col+", "+ Col", cx))
-                        .child(op("row-", "− Row", cx))
-                        .child(op("col-", "− Col", cx))
+                        .when(can_remove_row, |d| d.child(op("row-", "− Row", cx)))
+                        .when(can_remove_col, |d| d.child(op("col-", "− Col", cx)))
                         .child(option_button("header", header_on).px(px(7.)).child("Header").on_click(cx.listener(
                             |this, _, _, cx| {
                                 this.table_op("header");
@@ -284,7 +290,9 @@ impl Whiteboard {
             }
             panel = panel.child(section("Frame background").child(fill_row));
         }
-        if has(&|s| s.is_box() || s == Shape::Table) {
+        let header_fill_shows = self.selected.is_empty()
+            || self.selected_elements().iter().any(|e| e.table.as_ref().is_some_and(|t| t.header));
+        if has(&|s| s.is_box()) || (has(&|s| s == Shape::Table) && header_fill_shows) {
             let mut fill_row = div().flex().gap(px(4.));
             for c in FILL_COLORS {
                 fill_row = fill_row.child(swatch(format!("fill-{c:?}"), c, st.fill == c).on_click(cx.listener(

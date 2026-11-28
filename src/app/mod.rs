@@ -127,6 +127,7 @@ pub struct Present {
 pub struct Preview {
     pub index: usize,
     stash: (Vec<Element>, Vec<Layer>, Paper),
+    active_layer: u32,
 }
 
 const VERSION_EVERY_MS: f64 = 120_000.0;

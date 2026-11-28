@@ -3,15 +3,15 @@ use super::*;
 impl Whiteboard {
     pub fn start_presenting(&mut self, cx: &mut Context<Self>) {
         self.end_preview();
+        self.finish_editing();
+        self.cancel_drag();
         let frames = self.doc().frames();
         if frames.is_empty() {
             self.show_toast("Add frames first (Frame tool, S) — each frame is a slide", cx);
             return;
         }
-        self.finish_editing();
         self.menu = None;
         let start = self.selected.iter().find_map(|id| frames.iter().position(|f| f == id)).unwrap_or(0);
-        self.cancel_drag();
         self.selected.clear();
         self.present = Some(Present { frames, index: start, saved: self.view(), fitted_for: self.viewport });
         self.go_to_slide(start as isize, false, cx);

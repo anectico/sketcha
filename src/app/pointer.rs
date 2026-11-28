@@ -314,8 +314,11 @@ impl Whiteboard {
         match &mut self.drag {
             Drag::None => return,
             Drag::TextSelect => {
-                if let Some(c) = self.caret_at_point(w, window) {
-                    self.editing.as_mut().unwrap().caret = c;
+                let caret = self.caret_at_point(w, window);
+                match (caret, self.editing.as_mut()) {
+                    (Some(c), Some(ed)) => ed.caret = c,
+                    (_, None) => self.drag = Drag::None,
+                    _ => {}
                 }
             }
             Drag::Creating { id } => {
@@ -404,8 +407,8 @@ impl Whiteboard {
                 if !original.shape.is_block() || original.shape == Shape::Image {
                     w = self.snap_point(w, id, alt);
                 }
-                if original.shape == Shape::Image && !shift {
-                    let ratio = from.size().x / from.size().y.max(1e-3);
+                if original.shape == Shape::Image && !shift && from.size().x > 1e-3 && from.size().y > 1e-3 {
+                    let ratio = from.size().x / from.size().y;
                     let d = w - opp;
                     let sx = d.x.abs().max(d.y.abs() * ratio);
                     w = opp + v2(sx.copysign(if left { -1.0 } else { 1.0 }), (sx / ratio).copysign(if top { -1.0 } else { 1.0 }));
@@ -537,6 +540,9 @@ impl Whiteboard {
     }
 
     pub fn on_scroll(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.present.is_some() {
+            return;
+        }
         let d = pv(ev.delta.pixel_delta(px(20.)));
         if ev.modifiers.control || ev.modifiers.platform {
             self.zoom_at(pv(ev.position), (d.y * 0.01).exp());

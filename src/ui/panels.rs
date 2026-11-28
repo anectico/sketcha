@@ -75,6 +75,7 @@ impl Whiteboard {
                     .child(div().text_size(px(11.)).text_color(color(MUTED)).mr(px(4.)).child(count.to_string())),
             );
         }
+        let active_index = doc.layer_index(doc.active_layer);
         let footer = div()
             .flex()
             .items_center()
@@ -86,14 +87,18 @@ impl Whiteboard {
                 this.add_layer();
                 cx.notify();
             })))
-            .child(small("layer-up".into(), Icon::Up).on_click(cx.listener(|this, _, _, cx| {
-                this.move_layer(true);
-                cx.notify();
-            })))
-            .child(small("layer-down".into(), Icon::Down).on_click(cx.listener(|this, _, _, cx| {
-                this.move_layer(false);
-                cx.notify();
-            })))
+            .when(active_index + 1 < doc.layers.len(), |d| {
+                d.child(small("layer-up".into(), Icon::Up).on_click(cx.listener(|this, _, _, cx| {
+                    this.move_layer(true);
+                    cx.notify();
+                })))
+            })
+            .when(active_index > 0, |d| {
+                d.child(small("layer-down".into(), Icon::Down).on_click(cx.listener(|this, _, _, cx| {
+                    this.move_layer(false);
+                    cx.notify();
+                })))
+            })
             .when(doc.layers.len() > 1, |d| {
                 d.child(small("layer-del".into(), Icon::Close).on_click(cx.listener(|this, _, _, cx| {
                     this.delete_layer();
@@ -101,7 +106,7 @@ impl Whiteboard {
                 })))
             })
             .child(div().flex_1())
-            .when(!self.selected.is_empty(), |d| {
+            .when(doc.elements.iter().any(|e| self.selected.contains(&e.id) && e.layer != doc.active_layer), |d| {
                 d.child(option_button("layer-move", false).px(px(6.)).text_size(px(11.)).child("Move selection here").on_click(
                     cx.listener(|this, _, _, cx| {
                         this.selection_to_active_layer();

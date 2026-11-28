@@ -77,7 +77,24 @@ pub fn typeset(src: &str, size: f32, m: &mut dyn Measure) -> MathLayout {
         }
     }
     let mut ctx = Ctx { base: size, m };
-    layout_row(&mut ctx, &nodes, MStyle::Display)
+    let row = layout_row(&mut ctx, &nodes, MStyle::Display);
+    contain_overhang(row, ctx.m)
+}
+
+fn contain_overhang(row: MathLayout, m: &mut dyn Measure) -> MathLayout {
+    let glyph_spans = row.glyphs.iter().map(|g| (g.x, g.x + m.width(&g.text, g.font, g.size).max(0.0)));
+    let rule_spans = row.rules.iter().map(|(a, b)| (a.x.min(b.x), a.x.max(b.x)));
+    let path_spans = row.paths.iter().flat_map(|(pts, w)| pts.iter().map(move |p| (p.x - w / 2.0, p.x + w / 2.0)));
+    let (left, right) = glyph_spans
+        .chain(rule_spans)
+        .chain(path_spans)
+        .fold((0.0f32, row.width.max(0.0)), |(l, r), (a, b)| (l.min(a), r.max(b)));
+    if left == 0.0 && right == row.width {
+        return row;
+    }
+    let mut out = MathLayout { width: right - left, ascent: row.ascent, descent: row.descent, ..Default::default() };
+    out.place(&row, -left, 0.0);
+    out
 }
 
 pub fn strip_math_delims(text: &str) -> Option<&str> {

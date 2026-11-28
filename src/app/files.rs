@@ -105,6 +105,10 @@ impl Whiteboard {
                 self.leave_board();
                 let n = docs.len();
                 let first = docs[0].name.clone();
+                let now = web::now_ms();
+                for d in &docs {
+                    self.last_version.insert(d.uid.clone(), now);
+                }
                 self.boards.extend(docs);
                 self.active = self.boards.len() - n;
                 self.save();

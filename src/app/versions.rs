@@ -93,21 +93,19 @@ impl Whiteboard {
         self.finish_editing();
         self.selected.clear();
         self.cancel_drag();
-        let stash = match self.preview.take() {
-            Some(p) => p.stash,
+        let (stash, active_layer) = match self.preview.take() {
+            Some(p) => (p.stash, p.active_layer),
             None => {
                 let d = self.doc_mut();
-                (std::mem::take(&mut d.elements), std::mem::take(&mut d.layers), d.paper)
+                ((std::mem::take(&mut d.elements), std::mem::take(&mut d.layers), d.paper), d.active_layer)
             }
         };
         let d = self.doc_mut();
         d.elements = v.elements;
         d.layers = v.layers;
         d.paper = v.paper;
-        if d.layer(d.active_layer).is_none() {
-            d.active_layer = d.layers[0].id;
-        }
-        self.preview = Some(Preview { index, stash });
+        d.active_layer = if d.layer(active_layer).is_some() { active_layer } else { d.layers[0].id };
+        self.preview = Some(Preview { index, stash, active_layer });
         self.invalidate_math();
     }
 
@@ -115,9 +113,7 @@ impl Whiteboard {
         if let Some(p) = self.preview.take() {
             let d = self.doc_mut();
             (d.elements, d.layers, d.paper) = p.stash;
-            if d.layer(d.active_layer).is_none() {
-                d.active_layer = d.layers[0].id;
-            }
+            d.active_layer = if d.layer(p.active_layer).is_some() { p.active_layer } else { d.layers[0].id };
             self.invalidate_math();
         }
     }

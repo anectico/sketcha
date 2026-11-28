@@ -75,14 +75,14 @@ fn text_key<H: Hasher>(h: &mut H, t: &RichText) {
     }
 }
 
-fn measure_line(window: &Window, t: &RichText, line: std::ops::Range<usize>, family: &'static str, fs: f32) -> f32 {
+fn measure_line(window: &Window, t: &RichText, line: std::ops::Range<usize>, family: &'static str, fs: f32, bold_all: bool) -> f32 {
     if line.is_empty() {
         return 0.0;
     }
     let mut runs: Vec<TextRun> = Vec::new();
     let mut last_bold = None;
     for i in line.clone() {
-        let bold = t.marks[i].bold;
+        let bold = bold_all || t.marks[i].bold;
         let len = t.chars[i].len_utf8();
         match runs.last_mut() {
             Some(run) if last_bold == Some(bold) => run.len += len,
@@ -100,11 +100,11 @@ fn measure_line(window: &Window, t: &RichText, line: std::ops::Range<usize>, fam
     f32::from(window.text_system().shape_line(SharedString::from(s), gpui::px(fs), &runs, None).width())
 }
 
-fn measure_text(window: &Window, t: &RichText, family: &'static str, fs: f32) -> V2 {
+fn measure_text(window: &Window, t: &RichText, family: &'static str, fs: f32, bold_all: bool) -> V2 {
     let lines = t.lines();
     let w = lines
         .iter()
-        .map(|l| measure_line(window, t, l.clone(), family, fs) * 1.04)
+        .map(|l| measure_line(window, t, l.clone(), family, fs, bold_all) * 1.04)
         .fold(0.0, f32::max);
     v2(w.max(fs * 0.3), lines.len() as f32 * fs * TEXT_LINE_HEIGHT)
 }
@@ -319,8 +319,8 @@ impl Whiteboard {
             changed = true;
             let fs = el.style.font_size;
             match el.shape {
-                Shape::Text => el.measured = measure_text(window, &el.text, HAND_FONT, fs),
-                Shape::Code => el.measured = measure_text(window, &el.text, MONO_FONT, fs),
+                Shape::Text => el.measured = measure_text(window, &el.text, HAND_FONT, fs, false),
+                Shape::Code => el.measured = measure_text(window, &el.text, MONO_FONT, fs, false),
                 Shape::Math => {
                     let layout = crate::math::typeset(&el.text.to_string(), fs, &mut WindowMeasure(window));
                     el.measured = v2(layout.width, layout.ascent + layout.descent);
@@ -330,8 +330,7 @@ impl Whiteboard {
                     let t = el.table.as_mut().unwrap();
                     for r in 0..t.rows.len() {
                         for c in 0..t.cols.len() {
-                            let m = measure_text(window, &t.cells[r][c], HAND_FONT, fs);
-                            let m = if t.header && r == 0 { v2(m.x * 1.08, m.y) } else { m };
+                            let m = measure_text(window, &t.cells[r][c], HAND_FONT, fs, t.header && r == 0);
                             t.cols[c] = t.cols[c].max(m.x + CELL_PAD_X * 2.0);
                             t.rows[r] = t.rows[r].max(m.y + CELL_PAD_Y * 2.0);
                         }
@@ -482,6 +481,7 @@ impl Whiteboard {
                 if fs < 4.0 {
                     continue;
                 }
+                let alpha = if self.erasing.contains(&el.id) { 0.2 } else { el.style.opacity };
                 let o = view.to_screen(r.min + v2(2., 0.));
                 let n = numbers.iter().position(|f| *f == el.id).map(|n| n + 1);
                 let badge_room = if n.is_some() { fs * 2.4 } else { 0. };
@@ -496,7 +496,7 @@ impl Whiteboard {
                     .font_family(UI_FONT)
                     .text_size(px(fs))
                     .line_height(px(fs * TEXT_LINE_HEIGHT))
-                    .text_color(ink_a(0x6c6c80, 1.0))
+                    .text_color(ink_a(0x6c6c80, alpha))
                     .whitespace_nowrap();
                 row = match editing {
                     Some(e) => row.child(render_lines(LinesSpec { text: &el.text, code: false, fs, caret: Some(e.caret), sel: e.sel(), alpha: 1.0 })),
@@ -514,7 +514,7 @@ impl Whiteboard {
                             .flex_none()
                             .px(px(fs * 0.35))
                             .rounded(px(fs * 0.3))
-                            .bg(ink_a(0xe9ecef, 1.0))
+                            .bg(ink_a(0xe9ecef, alpha))
                             .text_size(px(fs * 0.75))
                             .child(n.to_string()),
                     );
@@ -522,10 +522,11 @@ impl Whiteboard {
                 layer = layer.child(row);
                 continue;
             }
-            if editing_id != Some(el.id)
-                || !matches!(el.shape, Shape::Text | Shape::Code | Shape::Math | Shape::Table)
-                || !vp.intersects(&el.bounds())
-            {
+            if editing_id != Some(el.id) || !matches!(el.shape, Shape::Text | Shape::Code | Shape::Math | Shape::Table) {
+                continue;
+            }
+            let reach = if el.shape == Shape::Math { el.bounds().union(&el.math_editor_rect()) } else { el.bounds() };
+            if !vp.intersects(&reach) {
                 continue;
             }
             let alpha = if self.erasing.contains(&el.id) { 0.2 } else { el.style.opacity };

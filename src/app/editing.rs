@@ -26,6 +26,24 @@ fn word_end_after(t: &RichText, at: usize) -> usize {
     i
 }
 
+fn word_delete_start(t: &RichText, at: usize) -> usize {
+    let at = at.min(t.len());
+    match t.chars[..at].iter().rposition(|c| *c == '\n') {
+        Some(newline) if newline + 1 == at => newline,
+        Some(newline) => word_start_before(t, at).max(newline + 1),
+        None => word_start_before(t, at),
+    }
+}
+
+fn word_delete_end(t: &RichText, at: usize) -> usize {
+    let at = at.min(t.len());
+    match t.chars[at..].iter().position(|c| *c == '\n') {
+        Some(0) => at + 1,
+        Some(offset) => word_end_after(t, at).min(at + offset),
+        None => word_end_after(t, at),
+    }
+}
+
 impl Whiteboard {
     pub fn edit_text(&self) -> Option<&RichText> {
         let ed = self.editing.as_ref()?;
@@ -64,6 +82,13 @@ impl Whiteboard {
         let ed = self.editing.as_mut().unwrap();
         ed.caret = n;
         ed.anchor = if matches!(target, Target::BoardName(_) | Target::LayerName(_)) { 0 } else { n };
+    }
+
+    pub(crate) fn end_text_editing(&mut self) {
+        if matches!(self.drag, Drag::TextSelect) {
+            self.drag = Drag::None;
+        }
+        self.finish_editing();
     }
 
     pub fn finish_editing(&mut self) {
@@ -110,11 +135,14 @@ impl Whiteboard {
                 }
             }
             Target::LayerName(id) => {
-                if !ed.buffer.is_blank() {
-                    let name = ed.buffer.to_string().trim().to_string();
+                let name = ed.buffer.to_string().trim().to_string();
+                let renamed = !name.is_empty() && self.doc().layer(id).is_some_and(|l| l.name != name);
+                if renamed {
+                    let snap = self.snapshot();
                     if let Some(l) = self.doc_mut().layers.iter_mut().find(|l| l.id == id) {
                         l.name = name;
                     }
+                    self.push_undo(snap);
                 }
             }
         }
@@ -140,7 +168,9 @@ impl Whiteboard {
         let Some(ed) = &self.editing else { return };
         let (sel, caret, typing) = (ed.sel(), ed.caret, ed.typing);
         let Some(t) = self.edit_text_mut() else { return };
-        let mark = typing.unwrap_or_else(|| t.mark_at(if sel.is_empty() { caret } else { sel.start }));
+        let mark = typing.unwrap_or_else(|| {
+            if sel.is_empty() { t.mark_at(caret) } else { t.marks.get(sel.start).copied().unwrap_or_default() }
+        });
         t.delete(sel.clone());
         let c = t.insert(sel.start, s, mark);
         let ed = self.editing.as_mut().unwrap();
@@ -157,7 +187,7 @@ impl Whiteboard {
             if caret == 0 {
                 return;
             }
-            let start = if word { word_start_before(t, caret) } else { caret - 1 };
+            let start = if word { word_delete_start(t, caret) } else { t.prev_cluster(caret) };
             sel = start..caret;
         }
         t.delete(sel.clone());
@@ -168,7 +198,7 @@ impl Whiteboard {
         self.dirty = true;
     }
 
-    pub(crate) fn delete_forward(&mut self) {
+    pub(crate) fn delete_forward(&mut self, word: bool) {
         let Some(ed) = &self.editing else { return };
         let (mut sel, caret) = (ed.sel(), ed.caret);
         let Some(t) = self.edit_text_mut() else { return };
@@ -176,13 +206,30 @@ impl Whiteboard {
             if caret >= t.len() {
                 return;
             }
-            sel = caret..caret + 1;
+            sel = caret..if word { word_delete_end(t, caret) } else { t.next_cluster(caret) };
         }
         t.delete(sel.clone());
         let ed = self.editing.as_mut().unwrap();
         ed.caret = sel.start;
         ed.anchor = sel.start;
         ed.typing = None;
+        self.dirty = true;
+    }
+
+    pub(crate) fn outdent_line(&mut self) {
+        let Some(ed) = &self.editing else { return };
+        let (caret, anchor) = (ed.caret, ed.anchor);
+        let Some(t) = self.edit_text_mut() else { return };
+        let start = t.index_at(t.line_col(caret).0, 0);
+        let n = t.chars[start..].iter().take(4).take_while(|c| **c == ' ').count();
+        if n == 0 {
+            return;
+        }
+        t.delete(start..start + n);
+        let shift = |i: usize| if i >= start + n { i - n } else { i.min(start) };
+        let ed = self.editing.as_mut().unwrap();
+        ed.caret = shift(caret);
+        ed.anchor = shift(anchor);
         self.dirty = true;
     }
 
@@ -198,8 +245,8 @@ impl Whiteboard {
             "right" if !extend && !sel.is_empty() => c = sel.end,
             "left" if word => c = word_start_before(&t, c),
             "right" if word => c = word_end_after(&t, c),
-            "left" => c = c.saturating_sub(1),
-            "right" => c = (c + 1).min(t.len()),
+            "left" => c = t.prev_cluster(c),
+            "right" => c = t.next_cluster(c),
             "up" => c = if line == 0 { 0 } else { t.index_at(line - 1, col) },
             "down" => c = if line + 1 >= t.lines().len() { t.len() } else { t.index_at(line + 1, col) },
             "home" => c = t.index_at(line, 0),
@@ -268,15 +315,35 @@ impl Whiteboard {
         let li = (((w.y - origin.y) / (fs * TEXT_LINE_HEIGHT)).floor().max(0.0) as usize).min(lines.len() - 1);
         let line = &lines[li];
         let s: String = t.slice(line.clone());
-        let run = TextRun {
-            len: s.len(),
-            font: font(family),
-            color: gpui::black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let shaped = window.text_system().shape_line(SharedString::from(s.clone()), px(fs), &[run], None);
+        if s.is_empty() {
+            return Some(line.start);
+        }
+        let header_cell = matches!(target, Target::Cell(id, 0, _) if self.get(id).and_then(|e| e.table.as_ref()).is_some_and(|tb| tb.header));
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut last_bold = None;
+        for i in line.clone() {
+            let bold = header_cell || t.marks[i].bold;
+            let len = t.chars[i].len_utf8();
+            match runs.last_mut() {
+                Some(run) if last_bold == Some(bold) => run.len += len,
+                _ => {
+                    let mut f = font(family);
+                    if bold {
+                        f.weight = gpui::FontWeight::BOLD;
+                    }
+                    runs.push(TextRun {
+                        len,
+                        font: f,
+                        color: gpui::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    });
+                    last_bold = Some(bold);
+                }
+            }
+        }
+        let shaped = window.text_system().shape_line(SharedString::from(s.clone()), px(fs), &runs, None);
         let byte = shaped.closest_index_for_x(px(w.x - origin.x));
         Some(line.start + s.char_indices().take_while(|(i, _)| *i < byte).count())
     }
@@ -335,7 +402,7 @@ impl Whiteboard {
         id
     }
 
-    fn live_composition(&self) -> Option<(usize, usize)> {
+    pub(crate) fn live_composition(&self) -> Option<(usize, usize)> {
         let ed = self.editing.as_ref()?;
         let (start, end) = ed.composition?;
         let len = self.edit_text()?.len();

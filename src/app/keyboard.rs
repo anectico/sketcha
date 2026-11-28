@@ -42,13 +42,16 @@ impl Whiteboard {
         }
 
         if let Some(ed) = &self.editing {
+            if self.live_composition().is_some() {
+                return;
+            }
             let target = ed.target;
             let is_code = matches!(target, Target::Text(id) if self.get(id).is_some_and(|e| e.shape == Shape::Code));
             let is_name = matches!(target, Target::BoardName(_) | Target::LayerName(_))
                 || matches!(target, Target::Text(id) if self.get(id).is_some_and(|e| e.shape == Shape::Frame));
             match key {
-                "escape" => self.finish_editing(),
-                "enter" if is_name || cmd => self.finish_editing(),
+                "escape" => self.end_text_editing(),
+                "enter" if is_name || cmd => self.end_text_editing(),
                 "enter" if matches!(target, Target::Cell(..)) && !m.shift => self.move_cell(1, 0, true),
                 "enter" => {
                     let indent = if is_code {
@@ -64,6 +67,7 @@ impl Whiteboard {
                 "tab" if matches!(target, Target::Cell(..)) => {
                     self.move_cell(0, if m.shift { -1 } else { 1 }, !m.shift)
                 }
+                "tab" if is_code && m.shift => self.outdent_line(),
                 "tab" if is_code => self.insert_text("    "),
                 "backspace" if m.platform => {
                     let caret = ed.caret;
@@ -74,7 +78,7 @@ impl Whiteboard {
                     self.delete_back(false);
                 }
                 "backspace" => self.delete_back(m.alt || m.control),
-                "delete" => self.delete_forward(),
+                "delete" => self.delete_forward(m.alt || m.control),
                 "left" | "right" | "up" | "down" | "home" | "end" => {
                     let key = match key {
                         "left" if m.platform => "home",
@@ -91,6 +95,7 @@ impl Whiteboard {
                     let n = self.edit_text().map_or(0, |t| t.len());
                     let ed = self.editing.as_mut().unwrap();
                     (ed.anchor, ed.caret) = (0, n);
+                    ed.typing = None;
                 }
                 "b" if cmd => {
                     let bold = !self.current_mark().unwrap_or_default().bold;
@@ -122,6 +127,9 @@ impl Whiteboard {
                     self.finish_editing();
                     if redo { self.redo() } else { self.undo() }
                 }
+                "0" if cmd => self.reset_zoom(),
+                "=" | "+" if cmd => self.zoom_center(1.2),
+                "-" if cmd => self.zoom_center(1.0 / 1.2),
                 _ => return,
             }
             cx.stop_propagation();

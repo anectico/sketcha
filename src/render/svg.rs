@@ -188,6 +188,16 @@ impl Writer<'_> {
         }
     }
 
+    fn frame_label(&mut self, el: &Element) {
+        let r = el.frame_label_rect();
+        let f = font(UI_FONT);
+        let (asc, desc) = self.m.ascent_descent(&f, FRAME_LABEL_FS);
+        let base = r.min.y + r.size().y / 2.0 + (asc - desc) / 2.0;
+        let room = el.bounds().size().x.max(60.0) - 2.0;
+        let label = self.fit_with_ellipsis(&el.text.to_string(), &f, FRAME_LABEL_FS, room);
+        self.run(&label, &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x6c6c80, 1.0, None);
+    }
+
     fn math(&mut self, l: &MathLayout, origin: V2, color: u32, alpha: f32) {
         for g in &l.glyphs {
             let f = math_font(g.font);
@@ -293,15 +303,14 @@ pub fn export(
                         hex(0xf1f3f5),
                         hex(0xced4da)
                     );
-                    let mark = (b.size().x.min(b.size().y) * 0.15).clamp(4.0, 28.0);
+                    let mark = (b.size().x.min(b.size().y) * 0.15).min(28.0);
                     let c = b.center();
                     let _ = writeln!(
                         w.out,
-                        r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" fill="{}"/>"#,
-                        c.x - mark + o.x,
-                        c.y - mark + o.y,
-                        mark * 2.0,
-                        mark * 2.0,
+                        r#"<circle cx="{:.1}" cy="{:.1}" r="{:.1}" fill="{}"/>"#,
+                        c.x + o.x,
+                        c.y + o.y,
+                        mark,
                         hex(0xdee2e6)
                     );
                 }
@@ -347,15 +356,6 @@ pub fn export(
                     }
                 }
             }
-            Shape::Frame => {
-                let r = el.frame_label_rect();
-                let f = font(UI_FONT);
-                let (asc, desc) = w.m.ascent_descent(&f, FRAME_LABEL_FS);
-                let base = r.min.y + r.size().y / 2.0 + (asc - desc) / 2.0;
-                let room = b.size().x.max(60.0) - 2.0;
-                let label = w.fit_with_ellipsis(&el.text.to_string(), &f, FRAME_LABEL_FS, room);
-                w.run(&label, &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x6c6c80, 1.0, None);
-            }
             Shape::Math => {
                 if let Some((_, l)) = math.get(&el.id) {
                     let origin = el.points[0] + v2(MATH_PAD, MATH_PAD + l.ascent);
@@ -367,6 +367,10 @@ pub fn export(
         if alpha < 1.0 {
             w.out.push_str("</g>\n");
         }
+    }
+
+    for el in els.iter().filter(|e| e.shape == Shape::Frame) {
+        w.frame_label(el);
     }
 
     let mut faces = String::new();
