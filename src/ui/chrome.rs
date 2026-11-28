@@ -1,6 +1,18 @@
 use super::*;
 
 impl Whiteboard {
+    fn close_menu_on_outside_click(
+        menu: Menu,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, _, _, cx| {
+            if this.menu == Some(menu) {
+                this.menu = None;
+                cx.notify();
+            }
+        })
+    }
+
     pub(crate) fn top_right(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let paper = self.doc().paper;
         let toggle = |id: &'static str, on: bool, ic: Icon| option_button(id, on).px(px(6.)).child(icon(ic, TEXT, 16.));
@@ -27,16 +39,19 @@ impl Whiteboard {
             .child(option_button("side-layers", side == Some(Side::Layers)).px(px(8.)).child("Layers").on_click(cx.listener(
                 |this, _, _, cx| {
                     this.end_preview();
+                    this.menu = None;
                     this.side = if this.side == Some(Side::Layers) { None } else { Some(Side::Layers) };
                     cx.notify();
                 },
             )))
             .child(toggle("side-library", side == Some(Side::Library), Icon::Books).on_click(cx.listener(|this, _, _, cx| {
                 this.end_preview();
+                this.menu = None;
                 this.side = if this.side == Some(Side::Library) { None } else { Some(Side::Library) };
                 cx.notify();
             })))
             .child(toggle("side-history", side == Some(Side::History), Icon::Clock).on_click(cx.listener(|this, _, _, cx| {
+                this.menu = None;
                 if this.side == Some(Side::History) {
                     this.side = None;
                     this.end_preview();
@@ -71,7 +86,16 @@ impl Whiteboard {
                         cx.notify();
                     })),
             );
-        let mut wrap = div().absolute().top(px(16.)).right(px(16.)).flex().flex_col().items_end().gap(px(6.)).child(row);
+        let mut wrap = div()
+            .absolute()
+            .top(px(16.))
+            .right(px(16.))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(6.))
+            .on_mouse_down_out(Self::close_menu_on_outside_click(Menu::Paper, cx))
+            .child(row);
         if self.menu == Some(Menu::Paper) {
             let mut list = island().flex().flex_col().gap(px(2.)).p(px(6.)).w(px(130.));
             for p in Paper::ALL {
@@ -168,7 +192,15 @@ impl Whiteboard {
                             .text_size(px(12.))
                             .text_color(color(MUTED))
                             .px(px(6.))
-                            .child(format!("{} / {} · {name}", p.index + 1, p.frames.len())),
+                            .max_w(px(320.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(if name.is_empty() {
+                                format!("{} / {}", p.index + 1, p.frames.len())
+                            } else {
+                                format!("{} / {} · {name}", p.index + 1, p.frames.len())
+                            }),
                     )
                     .child(btn("pr-next", "›").on_click(cx.listener(move |this, _, _, cx| {
                         this.go_to_slide(i + 1, true, cx);
@@ -182,7 +214,7 @@ impl Whiteboard {
         )
     }
 
-    pub(crate) fn templates_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn templates_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if self.menu != Some(Menu::Templates) {
             return None;
         }
@@ -207,15 +239,13 @@ impl Whiteboard {
             );
         }
         Some(
-            div().absolute().bottom(px(64.)).left_0().right_0().flex().justify_center().child(
-                island()
-                    .p(px(10.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(div().text_size(px(11.)).text_color(color(MUTED)).child("New board from a template"))
-                    .child(grid),
-            ),
+            island()
+                .p(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(div().text_size(px(11.)).text_color(color(MUTED)).child("New board from a template"))
+                .child(grid),
         )
     }
 
@@ -293,13 +323,20 @@ impl Whiteboard {
     }
 
     pub(crate) fn board_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut row = island().flex().items_center().gap(px(2.));
+        let mut row = island()
+            .id("board-tabs")
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .max_w(px((self.viewport.x - 720.0).max(240.0)))
+            .overflow_x_scroll();
         let many = self.boards.len() > 1;
         for (i, b) in self.boards.iter().enumerate() {
             let active = i == self.active;
             let confirming = self.confirm_close == Some(i);
             let mut tab = div()
                 .id(SharedString::from(format!("board-{i}")))
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(4.))
@@ -337,6 +374,11 @@ impl Whiteboard {
                         .text_size(px(11.))
                         .when(confirming, |d| d.bg(color(0xffe3e3)).text_color(color(0xc92a2a)).child("Delete?"))
                         .when(!confirming, |d| d.hover(|d| d.bg(color(0xd9d6ff))).child(icon(Icon::Close, TEXT, 13.)))
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            if this.confirm_close.take().is_some() {
+                                cx.notify();
+                            }
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -352,6 +394,7 @@ impl Whiteboard {
         row = row.child(
             div()
                 .id("board-new")
+                .flex_none()
                 .size(px(30.))
                 .rounded(px(7.))
                 .flex()
@@ -366,13 +409,30 @@ impl Whiteboard {
                     cx.notify();
                 })),
         );
-        div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(row)
+        div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .on_mouse_down_out(Self::close_menu_on_outside_click(Menu::Templates, cx))
+                .children(self.templates_menu(cx))
+                .child(row),
+        )
     }
 
     pub(crate) fn file_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.menu == Some(Menu::File);
         let what = if self.selected.is_empty() { "board" } else { "selection" };
-        let mut wrap = div().absolute().top(px(16.)).left(px(16.)).flex().flex_col().gap(px(6.)).child(
+        let mut wrap = div()
+            .absolute()
+            .top(px(16.))
+            .left(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .on_mouse_down_out(Self::close_menu_on_outside_click(Menu::File, cx))
+            .child(
             island().child(
                 option_button("menu", open)
                     .size(px(32.))
@@ -414,18 +474,22 @@ impl Whiteboard {
                     })))
                     .child(item("file-save", "Save board to file".into(), "⌘S").on_click(cx.listener(|this, _, _, cx| {
                         this.menu = None;
+                        this.end_preview();
                         this.save_board_file(cx);
                         cx.notify();
                     })))
                     .child(item("file-backup", "Backup all boards".into(), "⌘⇧S").on_click(cx.listener(|this, _, _, cx| {
                         this.menu = None;
+                        this.end_preview();
                         this.backup_all(cx);
                         cx.notify();
                     })))
                     .child(sep())
                     .child(item("file-image", "Insert image…".into(), "I").on_click(cx.listener(|this, _, _, cx| {
                         this.menu = None;
-                        this.set_tool(Tool::Image);
+                        if this.preview.is_none() {
+                            this.set_tool(Tool::Image);
+                        }
                         cx.notify();
                     })))
                     .child(item("export-png", format!("Export {what} as PNG"), "⌘⇧E").on_click(cx.listener(|this, _, window, cx| {
@@ -493,7 +557,7 @@ impl Whiteboard {
                 div()
                     .text_size(px(11.))
                     .text_color(color(if self.saved_ok { MUTED } else { 0xe03131 }))
-                    .child(format!("{n} elements · {saved}")),
+                    .child(format!("{} · {saved}", element_count(n))),
             )
             .child(
                 island().flex().gap(px(2.))

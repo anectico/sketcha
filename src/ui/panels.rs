@@ -15,11 +15,15 @@ impl Whiteboard {
                 .hover(|d| d.bg(color(0xeceaff)))
                 .child(icon(ic, TEXT, 15.))
         };
+        let mut counts: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        for e in &doc.elements {
+            *counts.entry(e.layer).or_default() += 1;
+        }
         let mut list = div().flex().flex_col().gap(px(2.));
         for layer in doc.layers.iter().rev() {
             let id = layer.id;
             let active = doc.active_layer == id;
-            let count = doc.elements.iter().filter(|e| e.layer == id).count();
+            let count = counts.get(&id).copied().unwrap_or(0);
             list = list.child(
                 div()
                     .id(SharedString::from(format!("layer-{id}")))
@@ -106,10 +110,13 @@ impl Whiteboard {
                 ))
             });
         island()
+            .id("layers")
             .absolute()
             .top(px(64.))
             .right(px(16.))
             .w(px(230.))
+            .max_h(px((self.viewport.y - 150.0).max(200.0)))
+            .overflow_y_scroll()
             .p(px(8.))
             .flex()
             .flex_col()
@@ -169,7 +176,7 @@ impl Whiteboard {
                         .w(px(102.))
                         .h(px(64.)),
                 )
-                .child(div().text_size(px(11.)).text_color(color(TEXT)).overflow_hidden().whitespace_nowrap().child(name))
+                .child(div().text_size(px(11.)).text_color(color(TEXT)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
         };
         let mut grid = div().flex().flex_wrap().gap(px(6.));
         for (i, item) in self.library.iter().enumerate() {
@@ -261,7 +268,7 @@ impl Whiteboard {
                         div()
                             .text_size(px(11.))
                             .text_color(color(MUTED))
-                            .child(format!("{label} · {} elements", v.elements.len())),
+                            .child(format!("{label} · {}", element_count(v.elements.len()))),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.preview_version(i);

@@ -38,6 +38,7 @@ fn esc(s: &str) -> String {
             '>' => o.push_str("&gt;"),
             '"' => o.push_str("&quot;"),
             c if (c as u32) < 0x20 && c != '\t' => {}
+            '\u{fffe}' | '\u{ffff}' => {}
             c => o.push(c),
         }
     }
@@ -56,6 +57,12 @@ fn base64(data: &[u8]) -> String {
         out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
     }
     out
+}
+
+const CLIP_ID_SLOT: char = '\u{1}';
+
+fn content_hash(s: &str) -> u32 {
+    s.bytes().fold(0x811c_9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
 }
 
 fn path_d(segs: &[Seg], o: V2) -> String {
@@ -77,6 +84,7 @@ struct Writer<'a> {
     o: V2,
     m: &'a mut dyn TextMetrics,
     used: BTreeSet<(&'static str, bool)>,
+    clips: usize,
 }
 
 impl Writer<'_> {
@@ -93,6 +101,21 @@ impl Writer<'_> {
             f.weight.0 as u32,
             if italic { " font-style=\"italic\"" } else { "" }
         )
+    }
+
+    fn fit_with_ellipsis(&mut self, text: &str, f: &Font, size: f32, room: f32) -> String {
+        if self.m.width(text, f, size) <= room {
+            return text.to_string();
+        }
+        let mut chars: Vec<char> = text.chars().collect();
+        while !chars.is_empty() {
+            chars.pop();
+            let candidate: String = chars.iter().chain(std::iter::once(&'…')).collect();
+            if self.m.width(&candidate, f, size) <= room {
+                return candidate;
+            }
+        }
+        "…".to_string()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -212,13 +235,13 @@ pub fn export(
     let bounds = els
         .iter()
         .map(|e| {
-            let b = e.bounds().inflate(e.style.width * 2.0);
+            let b = rough::ink_bounds(e);
             if e.shape == Shape::Frame { b.union(&e.frame_label_rect()) } else { b }
         })
         .reduce(|a, b| a.union(&b))?;
     let size = bounds.size() + v2(PAD * 2.0, PAD * 2.0);
     let o = v2(PAD, PAD) - bounds.min;
-    let mut w = Writer { out: String::new(), o, m, used: BTreeSet::new() };
+    let mut w = Writer { out: String::new(), o, m, used: BTreeSet::new(), clips: 0 };
 
     for el in &els {
         let alpha = el.style.opacity;
@@ -247,16 +270,41 @@ pub fn export(
             let _ = writeln!(w.out, r#"<polygon points="{}" fill="{}" fill-rule="nonzero"/>"#, pts.join(" "), hex(*fill));
         }
         if el.shape == Shape::Image {
-            if let Some(url) = el.file.as_ref().and_then(|f| files.get(f)) {
-                let _ = writeln!(
-                    w.out,
-                    r#"<image x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" preserveAspectRatio="none" href="{}"/>"#,
-                    b.min.x + o.x,
-                    b.min.y + o.y,
-                    b.size().x,
-                    b.size().y,
-                    esc(url)
-                );
+            match el.file.as_ref().and_then(|f| files.get(f)) {
+                Some(url) => {
+                    let _ = writeln!(
+                        w.out,
+                        r#"<image x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" preserveAspectRatio="none" href="{}"/>"#,
+                        b.min.x + o.x,
+                        b.min.y + o.y,
+                        b.size().x,
+                        b.size().y,
+                        esc(url)
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        w.out,
+                        r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" rx="4" fill="{}" stroke="{}"/>"#,
+                        b.min.x + o.x,
+                        b.min.y + o.y,
+                        b.size().x,
+                        b.size().y,
+                        hex(0xf1f3f5),
+                        hex(0xced4da)
+                    );
+                    let mark = (b.size().x.min(b.size().y) * 0.15).clamp(4.0, 28.0);
+                    let c = b.center();
+                    let _ = writeln!(
+                        w.out,
+                        r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" fill="{}"/>"#,
+                        c.x - mark + o.x,
+                        c.y - mark + o.y,
+                        mark * 2.0,
+                        mark * 2.0,
+                        hex(0xdee2e6)
+                    );
+                }
             }
         }
         for (segs, color, width) in [(&d.hachure, d.hachure_color, d.hachure_width), (&d.stroke, d.stroke_color, d.stroke_width)] {
@@ -280,8 +328,22 @@ pub fn export(
                 let t = el.table.as_ref().unwrap();
                 for r in 0..t.rows.len() {
                     for c in 0..t.cols.len() {
+                        if t.cells[r][c].len() == 0 {
+                            continue;
+                        }
                         let origin = el.points[0] + t.cell_origin(r, c) + v2(CELL_PAD_X, CELL_PAD_Y);
+                        let clip = format!("{CLIP_ID_SLOT}-cell{}", w.clips);
+                        w.clips += 1;
+                        let _ = writeln!(
+                            w.out,
+                            r#"<clipPath id="{clip}"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}"/></clipPath><g clip-path="url(#{clip})">"#,
+                            origin.x + o.x,
+                            origin.y + o.y,
+                            (t.cols[c] - CELL_PAD_X * 2.0 + 4.0).max(4.0),
+                            b.max.y - origin.y
+                        );
                         w.rich_text(&t.cells[r][c], origin, HAND_FONT, fs, el.style.stroke, 1.0, false, t.header && r == 0);
+                        w.out.push_str("</g>\n");
                     }
                 }
             }
@@ -290,7 +352,9 @@ pub fn export(
                 let f = font(UI_FONT);
                 let (asc, desc) = w.m.ascent_descent(&f, FRAME_LABEL_FS);
                 let base = r.min.y + r.size().y / 2.0 + (asc - desc) / 2.0;
-                w.run(&el.text.to_string(), &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x6c6c80, 1.0, None);
+                let room = b.size().x.max(60.0) - 2.0;
+                let label = w.fit_with_ellipsis(&el.text.to_string(), &f, FRAME_LABEL_FS, room);
+                w.run(&label, &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x6c6c80, 1.0, None);
             }
             Shape::Math => {
                 if let Some((_, l)) = math.get(&el.id) {
@@ -322,7 +386,7 @@ pub fn export(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.0}\" height=\"{h:.0}\" viewBox=\"0 0 {w:.1} {h:.1}\">\n<defs><style>{faces}</style></defs>\n<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n{body}</svg>\n",
         w = size.x,
         h = size.y,
-        body = w.out
+        body = w.out.replace(CLIP_ID_SLOT, &format!("sk{:08x}", content_hash(&w.out)))
     );
     Some(Export { svg, width: size.x, height: size.y, count: els.len() })
 }

@@ -36,10 +36,21 @@ impl Whiteboard {
         if d.layer(d.active_layer).is_none() {
             d.active_layer = d.layers.last().map_or(1, |l| l.id);
         }
-        let ids: Vec<u64> = self.doc().elements.iter().map(|e| e.id).collect();
-        self.selected.retain(|id| ids.contains(id));
+        let doc = self.doc();
+        let editable: HashSet<u64> = doc.elements.iter().filter(|e| doc.is_editable(e)).map(|e| e.id).collect();
+        self.selected.retain(|id| editable.contains(id));
+        self.invalidate_math();
+        let uid = self.doc().uid.clone();
+        self.edited.insert(uid);
         self.dirty = true;
         cur
+    }
+
+    pub(crate) fn invalidate_math(&mut self) {
+        self.math.clear();
+        for e in self.doc_mut().elements.iter_mut().filter(|e| e.shape == Shape::Math) {
+            e.measured_key = 0;
+        }
     }
 
     pub fn undo(&mut self) {
@@ -56,7 +67,11 @@ impl Whiteboard {
         self.finish_editing();
         if let Some(next) = self.doc_mut().redo.pop() {
             let cur = self.restore(next);
-            self.doc_mut().undo.push(cur);
+            let d = self.doc_mut();
+            d.undo.push(cur);
+            if d.undo.len() > 200 {
+                d.undo.remove(0);
+            }
         }
     }
 }

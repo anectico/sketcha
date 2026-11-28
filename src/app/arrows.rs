@@ -7,6 +7,14 @@ impl Whiteboard {
             return;
         }
         let index: HashMap<u64, usize> = d.elements.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        for e in d.elements.iter_mut() {
+            if e.start_bind.is_some_and(|b| !index.contains_key(&b)) {
+                e.start_bind = None;
+            }
+            if e.end_bind.is_some_and(|b| !index.contains_key(&b)) {
+                e.end_bind = None;
+            }
+        }
         for i in 0..d.elements.len() {
             let el = &d.elements[i];
             if !el.shape.is_linear() || (el.start_bind.is_none() && el.end_bind.is_none()) {

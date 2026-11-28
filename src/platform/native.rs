@@ -28,8 +28,12 @@ fn downloads() -> PathBuf {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Downloads")).unwrap_or_else(std::env::temp_dir)
 }
 
-pub async fn kv_get(key: &str) -> Option<String> {
-    std::fs::read_to_string(data_path(key)).ok()
+pub async fn kv_read(key: &str) -> Result<Option<String>, ()> {
+    match std::fs::read_to_string(data_path(key)) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
 }
 
 pub async fn kv_set(key: &str, value: &str) -> bool {
@@ -47,14 +51,21 @@ pub async fn kv_set(key: &str, value: &str) -> bool {
         use std::io::Write;
         f.write_all(value.as_bytes())
     });
-    ok.is_ok() && std::fs::rename(&tmp, &path).is_ok()
+    let saved = ok.is_ok() && std::fs::rename(&tmp, &path).is_ok();
+    if !saved {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    saved
 }
 
 pub async fn kv_del(key: &str) -> bool {
-    std::fs::remove_file(data_path(key)).is_ok()
+    match std::fs::remove_file(data_path(key)) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
-pub async fn kv_keys(prefix: &str) -> Vec<String> {
+pub async fn kv_keys(prefix: &str) -> Option<Vec<String>> {
     let safe: String = prefix.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
     std::fs::read_dir(data_dir())
         .map(|rd| {
@@ -63,7 +74,7 @@ pub async fn kv_keys(prefix: &str) -> Vec<String> {
                 .map(|n| prefix.to_string() + &n[safe.len()..n.len() - 5])
                 .collect()
         })
-        .unwrap_or_default()
+        .ok()
 }
 
 pub fn decode_bytes(_bytes: &[u8]) -> impl Future<Output = Option<super::Decoded>> + use<> {
@@ -83,7 +94,7 @@ pub fn pick_image_files() {}
 pub fn install_input() {}
 
 pub fn inbox() -> Vec<super::Inbox> {
-    Vec::new()
+    super::take_notices().collect()
 }
 
 pub fn pen_pressure() -> Option<f32> {

@@ -1,13 +1,30 @@
 use crate::model::scene::*;
 use crate::platform as web;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const KEY: &str = "ex-concept/boards/v1";
 const FILE_TYPE: &str = "ex-concept-board";
 pub const FILE_PREFIX: &str = "ex-concept/file/";
 const HISTORY_PREFIX: &str = "ex-concept/history/";
 const LIBRARY_KEY: &str = "ex-concept/library/v1";
+const UNREADABLE_PREFIX: &str = "ex-concept/unreadable/";
+
+#[derive(Clone, Copy, PartialEq)]
+enum SaveGate {
+    Open,
+    Recheck,
+    Closed,
+}
+
+thread_local! {
+    static SAVE_GATE: Cell<SaveGate> = const { Cell::new(SaveGate::Open) };
+    static FILES_WRITTEN: std::cell::RefCell<HashSet<String>> = Default::default();
+    static HISTORY_SCANNED: Cell<bool> = const { Cell::new(false) };
+    static LIBRARY_GATE: Cell<SaveGate> = const { Cell::new(SaveGate::Open) };
+    static HISTORY_QUEUE: std::cell::RefCell<HashMap<String, Vec<Version>>> = Default::default();
+}
 
 pub type Files = BTreeMap<String, String>;
 
@@ -26,19 +43,83 @@ struct SavedRef<'a> {
     dark: Option<bool>,
 }
 
-pub async fn load() -> Option<Saved> {
-    let raw = match web::kv_get(KEY).await {
-        Some(s) => s,
-        None => web::legacy_get(KEY)?,
+async fn read_saved() -> Result<Option<String>, ()> {
+    match web::kv_read(KEY).await {
+        Ok(found) => Ok(found),
+        Err(()) => web::kv_read(KEY).await,
+    }
+}
+
+async fn read_stored_raw() -> Result<Option<String>, ()> {
+    match read_saved().await? {
+        Some(s) => Ok(Some(s)),
+        None => Ok(web::legacy_get(KEY)),
+    }
+}
+
+fn parse_saved(raw: &str) -> Option<Saved> {
+    serde_json::from_str::<Saved>(raw).ok().filter(|s| !s.boards.is_empty())
+}
+
+async fn back_up_unreadable(what: &str, raw: &str) -> bool {
+    web::kv_set(&format!("{UNREADABLE_PREFIX}{what}/{}", web::now_ms() as u64), raw).await
+}
+
+async fn gate_after_reread(read: Result<Option<String>, ()>, what: &str, holds_data: fn(&str) -> Option<bool>) -> SaveGate {
+    let gate = match read {
+        Err(()) => SaveGate::Recheck,
+        Ok(None) => SaveGate::Open,
+        Ok(Some(raw)) => match holds_data(&raw) {
+            Some(true) => SaveGate::Closed,
+            Some(false) => SaveGate::Open,
+            None if back_up_unreadable(what, &raw).await => SaveGate::Open,
+            None => SaveGate::Recheck,
+        },
     };
-    serde_json::from_str::<Saved>(&raw).ok().filter(|s| !s.boards.is_empty()).map(|mut s| {
+    if gate == SaveGate::Closed {
+        web::notify(&format!("The saved {what} couldn't be read at startup and won't be overwritten — use Backup all, then reload the page"));
+    }
+    gate
+}
+
+fn boards_hold_data(raw: &str) -> Option<bool> {
+    serde_json::from_str::<Saved>(raw).ok().map(|s| !s.boards.is_empty())
+}
+
+fn library_holds_data(raw: &str) -> Option<bool> {
+    serde_json::from_str::<Vec<LibItem>>(raw).ok().map(|items| !items.is_empty())
+}
+
+pub async fn load() -> Option<Saved> {
+    let raw = match read_stored_raw().await {
+        Ok(Some(s)) => s,
+        Ok(None) => return None,
+        Err(()) => {
+            SAVE_GATE.set(SaveGate::Recheck);
+            return None;
+        }
+    };
+    let parsed = parse_saved(&raw);
+    if parsed.is_none() && !back_up_unreadable("boards", &raw).await {
+        SAVE_GATE.set(SaveGate::Recheck);
+    }
+    parsed.map(|mut s| {
         s.boards.iter_mut().for_each(fix_ids);
+        let mut uids = HashSet::new();
+        for b in &mut s.boards {
+            while !uids.insert(b.uid.clone()) {
+                b.uid = new_uid();
+            }
+        }
         s.active = s.active.min(s.boards.len() - 1);
         s
     })
 }
 
 pub fn serialize(boards: &[Doc], active: usize, dark: bool) -> Option<String> {
+    if SAVE_GATE.get() == SaveGate::Closed {
+        return None;
+    }
     serde_json::to_string(&SavedRef { boards, active, dark: Some(dark) }).ok()
 }
 
@@ -66,23 +147,62 @@ fn id_matches(id: &str, url: &str) -> bool {
 }
 
 pub async fn load_file(id: &str) -> Option<String> {
-    web::kv_get(&format!("{FILE_PREFIX}{id}")).await
+    read_file(id).await.ok().flatten()
+}
+
+pub async fn read_file(id: &str) -> Result<Option<String>, ()> {
+    web::kv_read(&format!("{FILE_PREFIX}{id}")).await
 }
 
 pub async fn save_file(id: &str, url: &str) -> bool {
+    FILES_WRITTEN.with_borrow_mut(|w| w.insert(id.to_string()));
     web::kv_set(&format!("{FILE_PREFIX}{id}"), url).await
 }
 
-pub async fn save_file_if_new(id: &str, url: &str) -> bool {
-    match load_file(id).await {
-        Some(existing) => existing == url,
-        None => save_file(id, url).await,
+pub enum Stored {
+    Saved,
+    Conflict,
+    Failed,
+}
+
+pub async fn save_file_if_new(id: &str, url: &str) -> Stored {
+    FILES_WRITTEN.with_borrow_mut(|w| w.insert(id.to_string()));
+    match read_file(id).await {
+        Ok(Some(existing)) if existing == url => Stored::Saved,
+        Ok(Some(_)) => Stored::Conflict,
+        Ok(None) if save_file(id, url).await => Stored::Saved,
+        Ok(None) | Err(()) => Stored::Failed,
     }
 }
 
-pub async fn collect_garbage(used: HashSet<String>) {
-    for key in web::kv_keys(FILE_PREFIX).await {
-        if key.strip_prefix(FILE_PREFIX).is_some_and(|id| !used.contains(id)) {
+fn referenced_file_ids(raw: &str) -> impl Iterator<Item = String> + '_ {
+    raw.split('"')
+        .filter(|s| matches!(s.len(), 16 | 32) && s.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_string)
+}
+
+async fn files_in_stored_data() -> Option<HashSet<String>> {
+    let mut keys = vec![KEY.to_string(), LIBRARY_KEY.to_string()];
+    keys.extend(web::kv_keys(UNREADABLE_PREFIX).await?);
+    let mut used: HashSet<String> = web::legacy_get(KEY).iter().flat_map(|raw| referenced_file_ids(raw)).collect();
+    for key in keys {
+        if let Some(raw) = web::kv_read(&key).await.ok()? {
+            used.extend(referenced_file_ids(&raw));
+        }
+    }
+    Some(used)
+}
+
+pub async fn collect_garbage(mut used: HashSet<String>) {
+    if !HISTORY_SCANNED.get() {
+        return;
+    }
+    let Some(stored) = web::kv_keys(FILE_PREFIX).await else { return };
+    let Some(in_stored_data) = files_in_stored_data().await else { return };
+    used.extend(in_stored_data);
+    for key in stored {
+        let unused = |id: &str| !used.contains(id) && !FILES_WRITTEN.with_borrow(|w| w.contains(id));
+        if key.strip_prefix(FILE_PREFIX).is_some_and(unused) {
             web::kv_del(&key).await;
         }
     }
@@ -103,8 +223,23 @@ pub struct Version {
 }
 
 pub async fn load_history(uid: &str) -> Vec<Version> {
-    let Some(raw) = web::kv_get(&format!("{HISTORY_PREFIX}{uid}")).await else { return Vec::new() };
-    let mut v: Vec<Version> = serde_json::from_str(&raw).unwrap_or_default();
+    match web::kv_read(&format!("{HISTORY_PREFIX}{uid}")).await {
+        Ok(Some(raw)) => parse_history(&raw).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+async fn read_history_for_update(uid: &str) -> Result<Vec<Version>, ()> {
+    let Some(raw) = web::kv_read(&format!("{HISTORY_PREFIX}{uid}")).await? else { return Ok(Vec::new()) };
+    match parse_history(&raw) {
+        Some(v) => Ok(v),
+        None if back_up_unreadable(&format!("history/{uid}"), &raw).await => Ok(Vec::new()),
+        None => Err(()),
+    }
+}
+
+fn parse_history(raw: &str) -> Option<Vec<Version>> {
+    let mut v: Vec<Version> = serde_json::from_str(raw).ok()?;
     v.retain_mut(|ver| {
         let mut d = Doc::new("");
         d.elements = std::mem::take(&mut ver.elements);
@@ -114,7 +249,7 @@ pub async fn load_history(uid: &str) -> Vec<Version> {
         ver.layers = d.layers;
         ver.at.is_finite()
     });
-    v
+    Some(v)
 }
 
 pub async fn save_history(uid: &str, versions: &[Version]) -> bool {
@@ -129,15 +264,51 @@ pub async fn delete_history(uid: &str) {
 }
 
 pub async fn all_history_files() -> HashSet<String> {
+    HISTORY_SCANNED.set(false);
     let mut used = HashSet::new();
-    for key in web::kv_keys(HISTORY_PREFIX).await {
-        if let Some(raw) = web::kv_get(&key).await {
-            if let Ok(v) = serde_json::from_str::<Vec<Version>>(&raw) {
-                used.extend(v.iter().flat_map(|ver| files_used(&ver.elements)));
-            }
+    let Some(keys) = web::kv_keys(HISTORY_PREFIX).await else { return used };
+    for key in keys {
+        match web::kv_read(&key).await {
+            Ok(raw) => used.extend(raw.iter().flat_map(|raw| referenced_file_ids(raw))),
+            Err(()) => return used,
         }
     }
+    HISTORY_SCANNED.set(true);
     used
+}
+
+pub async fn append_history(uid: &str, v: Version) -> Option<Vec<Version>> {
+    let busy = HISTORY_QUEUE.with_borrow_mut(|q| match q.get_mut(uid) {
+        Some(waiting) => {
+            waiting.push(v);
+            true
+        }
+        None => {
+            q.insert(uid.to_string(), vec![v]);
+            false
+        }
+    });
+    if busy {
+        return None;
+    }
+    let Ok(mut h) = read_history_for_update(uid).await else {
+        HISTORY_QUEUE.with_borrow_mut(|q| q.remove(uid));
+        return None;
+    };
+    loop {
+        let batch = HISTORY_QUEUE.with_borrow_mut(|q| {
+            let batch = q.get_mut(uid).map(std::mem::take).unwrap_or_default();
+            if batch.is_empty() {
+                q.remove(uid);
+            }
+            batch
+        });
+        let Some(now) = batch.iter().map(|v| v.at).reduce(f64::max) else { break };
+        h.extend(batch);
+        thin_history(&mut h, now);
+        save_history(uid, &h).await;
+    }
+    Some(h)
 }
 
 pub fn thin_history(v: &mut Vec<Version>, now: f64) {
@@ -182,8 +353,23 @@ pub struct LibItem {
 }
 
 pub async fn load_library() -> Vec<LibItem> {
-    let Some(raw) = web::kv_get(LIBRARY_KEY).await else { return Vec::new() };
-    let mut items: Vec<LibItem> = serde_json::from_str(&raw).unwrap_or_default();
+    let raw = match web::kv_read(LIBRARY_KEY).await {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return Vec::new(),
+        Err(()) => {
+            LIBRARY_GATE.set(SaveGate::Recheck);
+            return Vec::new();
+        }
+    };
+    let parsed = parse_library(&raw);
+    if parsed.is_none() && !back_up_unreadable("library", &raw).await {
+        LIBRARY_GATE.set(SaveGate::Recheck);
+    }
+    parsed.unwrap_or_default()
+}
+
+fn parse_library(raw: &str) -> Option<Vec<LibItem>> {
+    let mut items: Vec<LibItem> = serde_json::from_str(raw).ok()?;
     items.retain_mut(|it| {
         let mut d = Doc::new("");
         d.elements = std::mem::take(&mut it.elements);
@@ -191,10 +377,16 @@ pub async fn load_library() -> Vec<LibItem> {
         it.elements = d.elements;
         !it.elements.is_empty()
     });
-    items
+    Some(items)
 }
 
 pub async fn save_library(items: &[LibItem]) -> bool {
+    if LIBRARY_GATE.get() == SaveGate::Recheck {
+        LIBRARY_GATE.set(gate_after_reread(web::kv_read(LIBRARY_KEY).await, "library", library_holds_data).await);
+    }
+    if LIBRARY_GATE.get() != SaveGate::Open {
+        return false;
+    }
     match serde_json::to_string(items) {
         Ok(s) => web::kv_set(LIBRARY_KEY, &s).await,
         Err(_) => false,
@@ -202,6 +394,12 @@ pub async fn save_library(items: &[LibItem]) -> bool {
 }
 
 pub async fn save(json: String) -> bool {
+    if SAVE_GATE.get() == SaveGate::Recheck {
+        SAVE_GATE.set(gate_after_reread(read_stored_raw().await, "boards", boards_hold_data).await);
+    }
+    if SAVE_GATE.get() != SaveGate::Open {
+        return false;
+    }
     let ok = web::kv_set(KEY, &json).await;
     if ok {
         web::legacy_remove(KEY);
@@ -284,10 +482,17 @@ pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
     Ok((docs, files))
 }
 
+const MAX_ID: u64 = 1 << 48;
+const MAX_LAYER_ID: u32 = 1 << 20;
+const MAX_COORD: f32 = 1e8;
+
 pub fn fix_ids(d: &mut Doc) {
+    let mut seen_layers = HashSet::new();
+    d.layers.retain(|l| l.id <= MAX_LAYER_ID && seen_layers.insert(l.id));
     let mut seen = HashSet::new();
     d.elements.retain_mut(|e| {
-        if !e.is_finite() || !seen.insert(e.id) {
+        let in_range = e.points.iter().all(|p| p.x.abs() <= MAX_COORD && p.y.abs() <= MAX_COORD);
+        if !e.is_finite() || !in_range || !seen.insert(e.id) {
             return false;
         }
         let s = &mut e.style;
@@ -328,11 +533,25 @@ pub fn fix_ids(d: &mut Doc) {
                 true
             }
             Shape::Image => e.file.as_ref().is_some_and(|f| f.len() <= 64 && f.chars().all(|c| c.is_ascii_hexdigit())),
-            _ => true,
+            _ => {
+                e.file = None;
+                true
+            }
         }
     });
+    let ids: HashSet<u64> = d.elements.iter().map(|e| e.id).collect();
+    for e in &mut d.elements {
+        let own = e.id;
+        let valid = |b: &u64| *b != own && ids.contains(b);
+        e.start_bind = e.start_bind.filter(valid);
+        e.end_bind = e.end_bind.filter(valid);
+    }
     let max = d.elements.iter().flat_map(|e| std::iter::once(e.id).chain(e.group)).max().unwrap_or(0);
-    d.next_id = d.next_id.max(max.saturating_add(1));
+    if max >= MAX_ID || d.next_id >= MAX_ID {
+        renumber(d);
+    } else {
+        d.next_id = d.next_id.max(max + 1);
+    }
     if d.layers.is_empty() {
         d.layers = Doc::new("").layers;
     }
@@ -350,10 +569,28 @@ pub fn fix_ids(d: &mut Doc) {
         d.zoom = 1.0;
     }
     d.zoom = d.zoom.clamp(0.05, 30.0);
-    if !(d.pan.x.is_finite() && d.pan.y.is_finite()) {
+    if !(d.pan.x.abs() <= MAX_COORD && d.pan.y.abs() <= MAX_COORD) {
         d.pan = v2(0., 0.);
     }
     if d.uid.is_empty() || d.uid.len() > 64 || !d.uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         d.uid = new_uid();
     }
+}
+
+fn renumber(d: &mut Doc) {
+    let ids: HashMap<u64, u64> = d.elements.iter().zip(1..).map(|(e, new)| (e.id, new)).collect();
+    let mut next = ids.len() as u64 + 1;
+    let mut groups = HashMap::new();
+    for e in &mut d.elements {
+        e.id = ids[&e.id];
+        e.start_bind = e.start_bind.and_then(|b| ids.get(&b).copied());
+        e.end_bind = e.end_bind.and_then(|b| ids.get(&b).copied());
+        e.group = e.group.map(|g| {
+            *groups.entry(g).or_insert_with(|| {
+                next += 1;
+                next - 1
+            })
+        });
+    }
+    d.next_id = next;
 }

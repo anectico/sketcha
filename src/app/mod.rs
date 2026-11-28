@@ -88,6 +88,7 @@ pub struct Editing {
     pub typing: Option<Mark>,
     pub buffer: RichText,
     pub snapshot: Option<Snapshot>,
+    pub composition: Option<(usize, usize)>,
 }
 
 impl Editing {
@@ -188,7 +189,8 @@ pub struct Whiteboard {
     pinching: bool,
     pinch_last: (f32, V2),
     touch_blocked: bool,
-    last_tap: (f64, V2),
+    touch_created: Option<Tool>,
+    last_tap: (f64, V2, usize),
 }
 
 impl Whiteboard {
@@ -214,6 +216,11 @@ impl Whiteboard {
             let library = storage::load_library().await;
             let loaded = this.update(cx, |this, cx| {
                 let mut dark = None;
+                this.cancel_drag();
+                this.end_preview();
+                this.stop_presenting();
+                this.editing = None;
+                this.selected.clear();
                 match saved {
                     Some(s) => {
                         this.active = s.active.min(s.boards.len() - 1);
@@ -248,10 +255,12 @@ impl Whiteboard {
                 used.extend(this.files.keys().cloned());
                 used.extend(storage::files_used(this.boards.iter().flat_map(|b| &b.elements)));
                 used.extend(storage::files_used(this.library.iter().flat_map(|l| &l.elements)));
+                let stacks = this.boards.iter().flat_map(|b| b.undo.iter().chain(&b.redo));
+                used.extend(storage::files_used(stacks.flat_map(|s| &s.elements)));
                 used
             });
             if let Ok(used) = used {
-                storage::collect_garbage(used).await;
+                cx.spawn(async move |_| storage::collect_garbage(used).await).detach();
             }
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
@@ -341,7 +350,8 @@ impl Whiteboard {
             pinching: false,
             pinch_last: (0.0, v2(0., 0.)),
             touch_blocked: false,
-            last_tap: (0.0, v2(0., 0.)),
+            touch_created: None,
+            last_tap: (0.0, v2(0., 0.), 0),
         }
     }
 

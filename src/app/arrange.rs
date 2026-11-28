@@ -20,6 +20,12 @@ impl Whiteboard {
         if self.selected.len() < 2 {
             return;
         }
+        let groups: HashSet<Option<u64>> = self.selected.iter().filter_map(|id| self.get(*id)).map(|e| e.group).collect();
+        if let [Some(g)] = groups.into_iter().collect::<Vec<_>>()[..] {
+            if self.doc().elements.iter().filter(|e| e.group == Some(g)).count() == self.selected.len() {
+                return;
+            }
+        }
         self.begin();
         let d = self.doc_mut();
         let gid = d.next_id;
@@ -63,11 +69,69 @@ impl Whiteboard {
         units.into_iter().map(|(_, ids, r)| (ids, r)).collect()
     }
 
+    pub(crate) fn carried_by(&self, ids: &[u64], claimed: &HashSet<u64>) -> Vec<u64> {
+        let doc = self.doc();
+        let carriers: Vec<(bool, Rect)> = doc
+            .elements
+            .iter()
+            .filter(|e| ids.contains(&e.id) && (e.shape.is_box() || e.shape == Shape::Frame))
+            .map(|e| (e.shape == Shape::Frame, e.bounds()))
+            .collect();
+        if carriers.is_empty() {
+            return Vec::new();
+        }
+        doc.elements
+            .iter()
+            .filter(|e| !ids.contains(&e.id) && !claimed.contains(&e.id) && doc.is_editable(e))
+            .filter(|e| {
+                let b = e.bounds();
+                carriers.iter().any(|(frame, r)| (*frame || e.shape == Shape::Text) && r.contains_rect(&b))
+            })
+            .map(|e| e.id)
+            .collect()
+    }
+
+    fn smallest_carrier_area(&self, ids: &[u64]) -> f32 {
+        self.doc()
+            .elements
+            .iter()
+            .filter(|e| ids.contains(&e.id) && (e.shape.is_box() || e.shape == Shape::Frame))
+            .map(|e| e.bounds().size().x * e.bounds().size().y)
+            .fold(f32::INFINITY, f32::min)
+    }
+
     pub(crate) fn move_units(&mut self, moves: Vec<(Vec<u64>, V2)>) {
+        let mut moved: HashSet<u64> = moves.iter().flat_map(|(ids, _)| ids.iter().copied()).collect();
+        let mut innermost_first: Vec<(f32, Vec<u64>, V2)> =
+            moves.into_iter().map(|(ids, d)| (self.smallest_carrier_area(&ids), ids, d)).collect();
+        innermost_first.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut units = Vec::new();
+        for (_, ids, d) in innermost_first {
+            let carried = self.carried_by(&ids, &moved);
+            moved.extend(carried.iter().copied());
+            units.push((ids, carried, d));
+        }
+        units.retain(|(_, _, d)| d.len() > 1e-4);
+        if units.is_empty() {
+            return;
+        }
         self.begin();
-        for (ids, d) in moves {
-            for e in self.doc_mut().elements.iter_mut().filter(|e| ids.contains(&e.id)) {
+        for (ids, carried, d) in units {
+            for e in self.doc_mut().elements.iter_mut() {
+                if carried.contains(&e.id) {
+                    e.translate(d);
+                    continue;
+                }
+                if !ids.contains(&e.id) {
+                    continue;
+                }
                 e.translate(d);
+                if e.start_bind.is_some_and(|b| !moved.contains(&b)) {
+                    e.start_bind = None;
+                }
+                if e.end_bind.is_some_and(|b| !moved.contains(&b)) {
+                    e.end_bind = None;
+                }
             }
         }
         self.commit();

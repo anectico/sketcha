@@ -8,6 +8,9 @@ impl Whiteboard {
         let s = pv(ev.position);
         let w = self.view().to_world(s);
         self.cursor = s;
+        if !matches!(self.drag, Drag::None) {
+            self.on_mouse_up(cx);
+        }
 
         if let Some(p) = &self.present {
             if ev.button == MouseButton::Left {
@@ -61,6 +64,10 @@ impl Whiteboard {
         if ev.button != MouseButton::Left {
             return;
         }
+        if !matches!(self.tool, Tool::Select | Tool::Eraser) && !self.active_layer_editable() {
+            self.show_toast("The active layer is hidden or locked", cx);
+            return;
+        }
 
         match self.tool {
             Tool::Hand => {}
@@ -78,7 +85,7 @@ impl Whiteboard {
                 let fs = self.style.font_size.min(18.0);
                 let id = self.create_table(w, Table::new(3, 3, fs));
                 self.tool = Tool::Select;
-                self.start_editing(Target::Cell(id, 0, 0), false);
+                self.start_editing(Target::Cell(id, 0, 0), true);
             }
             tool => {
                 let shape = tool.shape().unwrap();
@@ -158,7 +165,7 @@ impl Whiteboard {
                         self.start_editing(Target::Text(id), false);
                         return;
                     }
-                    s if s.is_box() => {
+                    s if s.is_box() && self.active_layer_editable() => {
                         self.start_text(el.bounds().center() - v2(el.style.font_size, 0.), false);
                         return;
                     }
@@ -166,8 +173,9 @@ impl Whiteboard {
                 }
             }
             let group = el.group;
+            let doc = self.doc();
             let members: Vec<u64> = match group {
-                Some(g) => self.doc().elements.iter().filter(|e| e.group == Some(g)).map(|e| e.id).collect(),
+                Some(g) => doc.elements.iter().filter(|e| e.group == Some(g) && doc.is_editable(e)).map(|e| e.id).collect(),
                 None => vec![id],
             };
             if ev.modifiers.shift {
@@ -187,37 +195,14 @@ impl Whiteboard {
             if self.selected.contains(&id) {
                 self.begin();
                 let sel = self.selected.clone();
+                let mut moving = sel.clone();
+                moving.extend(self.carried_by(&sel, &HashSet::new()));
                 for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
-                    if el.start_bind.is_some_and(|b| !sel.contains(&b)) {
+                    if el.start_bind.is_some_and(|b| !moving.contains(&b)) {
                         el.start_bind = None;
                     }
-                    if el.end_bind.is_some_and(|b| !sel.contains(&b)) {
+                    if el.end_bind.is_some_and(|b| !moving.contains(&b)) {
                         el.end_bind = None;
-                    }
-                }
-                let doc = self.doc();
-                let boxes: Vec<Rect> = doc
-                    .elements
-                    .iter()
-                    .filter(|e| sel.contains(&e.id) && e.shape.is_box())
-                    .map(|e| e.bounds())
-                    .collect();
-                let frames: Vec<Rect> = doc
-                    .elements
-                    .iter()
-                    .filter(|e| sel.contains(&e.id) && e.shape == Shape::Frame)
-                    .map(|e| e.bounds())
-                    .collect();
-                let mut moving = sel.clone();
-                for e in &doc.elements {
-                    if moving.contains(&e.id) || !doc.is_editable(e) {
-                        continue;
-                    }
-                    let b = e.bounds();
-                    let in_box = e.shape == Shape::Text && boxes.iter().any(|r| r.contains_rect(&b));
-                    let in_frame = frames.iter().any(|r| r.contains_rect(&b));
-                    if in_box || in_frame {
-                        moving.push(e.id);
                     }
                 }
                 let originals: Vec<(u64, Vec<V2>)> = self
@@ -237,7 +222,7 @@ impl Whiteboard {
                     .unwrap_or(Rect { min: w, max: w });
                 self.drag = Drag::Moving { start: w, originals, bounds };
             }
-        } else if ev.click_count >= 2 && !was_editing {
+        } else if ev.click_count >= 2 && !was_editing && self.active_layer_editable() {
             self.start_text(w, false);
         } else {
             if !ev.modifiers.shift {
@@ -274,13 +259,14 @@ impl Whiteboard {
                         dense.push((w2[0].lerp(w2[1], t), pr(k) + (pr(k + 1) - pr(k)) * t));
                     }
                 }
-                let reach = tol + el.style.width * 0.5;
-                if dense.iter().all(|p| (p.0 - w).len() > reach) {
+                let half_width = |pressure: f32| if has_p { 0.2 + pressure.clamp(0.0, 1.0) * 1.1 } else { 0.5 };
+                let under_eraser = |p: &(V2, f32)| (p.0 - w).len() <= tol + el.style.width * half_width(p.1);
+                if !dense.iter().any(under_eraser) {
                     continue;
                 }
                 let mut runs: Vec<Vec<(V2, f32)>> = vec![Vec::new()];
                 for p in &dense {
-                    if (p.0 - w).len() <= reach {
+                    if under_eraser(p) {
                         if !runs.last().unwrap().is_empty() {
                             runs.push(Vec::new());
                         }
@@ -319,6 +305,7 @@ impl Whiteboard {
 
     pub fn on_mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let s = pv(ev.position);
+        let prev = self.view().to_world(self.cursor);
         self.cursor = s;
         let w = self.view().to_world(s);
         let zoom = self.view().zoom;
@@ -334,12 +321,13 @@ impl Whiteboard {
             Drag::Creating { id } => {
                 let id = *id;
                 let Some(shape) = self.get(id).map(|e| e.shape) else { return };
-                let target = if shape.is_linear() {
+                let target = if shape.is_linear() && !shift {
                     self.bind_target(w, id).filter(|t| Some(*t) != self.get(id).unwrap().start_bind)
                 } else {
                     None
                 };
                 self.bind_hover = target;
+                self.guides.clear();
                 let p0 = self.get(id).unwrap().points[0];
                 match shape {
                     Shape::Pencil => {
@@ -356,10 +344,12 @@ impl Whiteboard {
                     Shape::Line | Shape::Arrow => {
                         let mut p = w;
                         if shift {
-                            let d = w - p0;
+                            let start_shape = self.get(id).unwrap().start_bind.and_then(|b| self.get(b));
+                            let origin = start_shape.map_or(p0, |s| s.bounds().center());
+                            let d = w - origin;
                             let step = std::f32::consts::PI / 12.0;
                             let a = (d.y.atan2(d.x) / step).round() * step;
-                            p = p0 + v2(a.cos(), a.sin()) * d.len();
+                            p = origin + v2(a.cos(), a.sin()) * d.len();
                         } else if target.is_none() {
                             p = self.snap_point(p, id, alt);
                         }
@@ -473,7 +463,11 @@ impl Whiteboard {
             }
             Drag::Erasing { changed } => {
                 let was = *changed;
-                let now = self.erase_at(w);
+                let steps = ((w - prev).len() * zoom / 6.0).ceil().clamp(1.0, 32.0) as usize;
+                let mut now = false;
+                for i in 1..=steps {
+                    now |= self.erase_at(prev.lerp(w, i as f32 / steps as f32));
+                }
                 self.drag = Drag::Erasing { changed: was || now };
             }
         }

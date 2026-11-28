@@ -13,7 +13,7 @@ pub const TEMPLATES: &[Template] = &[
     Template { name: "Retrospective", description: "Went well · To improve · Actions, with sticky notes", build: retro },
     Template { name: "Kanban", description: "To do · Doing · Done columns", build: kanban },
     Template { name: "Maths worksheet", description: "Ruled paper, problems as formulas, answer boxes", build: worksheet },
-    Template { name: "Lesson slides", description: "Frames ready for presentation mode (▶ Present)", build: slides },
+    Template { name: "Lesson slides", description: "Frames ready for presentation mode (Present)", build: slides },
     Template { name: "Mind map", description: "A central idea with branches", build: mind_map },
 ];
 
@@ -202,7 +202,7 @@ fn slides() -> Doc {
     let f1 = b.frame(0., 0., w, h, "Title", Some(0xf8f9fa));
     let _ = f1;
     b.text(80., 180., "Pythagoras' theorem", 56., 0x1e1e1e);
-    b.text(84., 270., "A short lesson · press ▶ Present", 26., 0x868e96);
+    b.text(84., 270., "A short lesson · click Present to start", 26., 0x868e96);
 
     let x2 = w + gap;
     b.frame(x2, 0., w, h, "The idea", Some(0xf8f9fa));

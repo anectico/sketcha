@@ -1,4 +1,4 @@
-use crate::model::scene::{Element, FillStyle, Shape, V2, v2};
+use crate::model::scene::{Element, FillStyle, Rect, Shape, V2, v2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 #[derive(Clone, Copy, Debug)]
@@ -26,7 +26,7 @@ pub fn pressure_outline(pts: &[V2], pressures: &[f32], width: f32) -> Vec<V2> {
         let p = pressures.get(i).copied().unwrap_or(0.5).clamp(0.0, 1.0);
         width * (0.2 + p * 1.1)
     };
-    if n == 1 {
+    if pts.iter().all(|p| *p == pts[0]) {
         let r = radius(0).max(0.5);
         return (0..16).map(|i| pts[0] + v2(1.0, 0.0).rotate(i as f32 / 16.0 * TAU) * r).collect();
     }
@@ -142,15 +142,16 @@ fn rough_rounded_rect(out: &mut Vec<Seg>, min: V2, max: V2, r: f32, roughness: f
 }
 
 fn smooth(out: &mut Vec<Seg>, pts: &[V2]) {
+    let Some(&first) = pts.first() else { return };
+    if pts.iter().all(|p| *p == first) {
+        out.push(Seg::Move(first));
+        out.push(Seg::Line(first + v2(0.01, 0.01)));
+        return;
+    }
     if pts.len() < 3 {
-        if let Some(first) = pts.first() {
-            out.push(Seg::Move(*first));
-            for p in &pts[1..] {
-                out.push(Seg::Line(*p));
-            }
-            if pts.len() == 1 {
-                out.push(Seg::Line(*first + v2(0.01, 0.01)));
-            }
+        out.push(Seg::Move(first));
+        for p in &pts[1..] {
+            out.push(Seg::Line(*p));
         }
         return;
     }
@@ -163,7 +164,7 @@ fn smooth(out: &mut Vec<Seg>, pts: &[V2]) {
 
 fn rough_ellipse(out: &mut Vec<Seg>, c: V2, r: V2, roughness: f32, rng: &mut Rng) {
     let perimeter = TAU * ((r.x * r.x + r.y * r.y) * 0.5).sqrt();
-    let n = (perimeter / 12.0).clamp(12.0, 64.0) as usize;
+    let n = ((perimeter / 12.0) as usize).clamp(12, 64);
     for pass in 0..2 {
         let start = rng.range(0.0, TAU);
         let overshoot = if roughness > 0.0 { rng.range(0.15, 0.5) * roughness.min(1.5) } else { 0.0 };
@@ -185,8 +186,13 @@ fn hachure_lines(poly: &[V2], gap: f32, angle: f32) -> Vec<(V2, V2)> {
     let (min_y, max_y) = rot.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
     let unrot = |x: f32, y: f32| v2(x * c - y * s, x * s + y * c);
     let mut lines = Vec::new();
-    let mut y = min_y + gap * 0.5;
-    while y < max_y {
+    let span = max_y - min_y;
+    if !(span.is_finite() && gap > 0.0) {
+        return lines;
+    }
+    let count = ((span / gap - 0.5).ceil().max(0.0) as usize).min(MAX_HACHURE_LINES);
+    for k in 0..count {
+        let y = min_y + gap * (k as f32 + 0.5);
         let mut xs: Vec<f32> = Vec::new();
         for i in 0..rot.len() {
             let (a, b) = (rot[i], rot[(i + 1) % rot.len()]);
@@ -198,9 +204,44 @@ fn hachure_lines(poly: &[V2], gap: f32, angle: f32) -> Vec<(V2, V2)> {
         for pair in xs.chunks_exact(2) {
             lines.push((unrot(pair[0], y), unrot(pair[1], y)));
         }
-        y += gap;
     }
     lines
+}
+
+const MAX_HACHURE_LINES: usize = 4000;
+
+pub fn ink_bounds(el: &Element) -> Rect {
+    let pad = el.style.width * 2.0 + el.style.roughness * 2.0;
+    let body = el.bounds();
+    let b = body.inflate(el.style.width * 2.0 + roughness_reach(el, body.size().x.max(body.size().y)));
+    if el.shape != Shape::Arrow {
+        return b;
+    }
+    let Some((tail, tip, len)) = arrow_tip(el) else { return b };
+    arrowhead(tip, tail, len, el.style.width, el.style.arrowhead)
+        .iter()
+        .fold(b, |acc, wing| acc.union(&Rect::from_points(*wing, *wing).inflate(pad)))
+}
+
+fn roughness_reach(el: &Element, extent: f32) -> f32 {
+    let r = el.style.roughness.max(0.0);
+    match el.shape {
+        Shape::Ellipse => r * (1.0 + 0.02 * extent),
+        Shape::Rectangle | Shape::Diamond | Shape::Line | Shape::Arrow | Shape::Table => r * (2.6 + 0.006 * extent),
+        _ => 0.0,
+    }
+}
+
+fn arrow_tip(el: &Element) -> Option<(V2, V2, f32)> {
+    let pts = &el.points;
+    let tip = *pts.last()?;
+    let len = polyline_length(pts);
+    let tail = pts.iter().rev().copied().find(|p| (*p - tip).len() > 2.0)?;
+    (len > 2.0).then_some((tail, tip, len))
+}
+
+fn polyline_length(pts: &[V2]) -> f32 {
+    pts.windows(2).map(|w| (w[1] - w[0]).len()).sum()
 }
 
 pub fn arrowhead(tip: V2, from: V2, len: f32, width: f32, scale: f32) -> [V2; 2] {
@@ -228,6 +269,7 @@ pub fn generate(el: &Element) -> Drawable {
         ..Default::default()
     };
     let mut rng = Rng::new(el.seed);
+    let mut fill_rng = Rng::new(el.seed ^ 0x5bd1_e995);
     let r = el.style.roughness;
     let b = el.bounds();
 
@@ -251,7 +293,7 @@ pub fn generate(el: &Element) -> Drawable {
     match el.shape {
         Shape::Rectangle | Shape::Diamond | Shape::Ellipse => {
             if let (Some(poly), Some(fill)) = (el.polygon(), el.style.fill) {
-                fill_poly(&mut d, poly, fill, &mut rng);
+                fill_poly(&mut d, poly, fill, &mut fill_rng);
             }
         }
         Shape::Table => {
@@ -275,11 +317,15 @@ pub fn generate(el: &Element) -> Drawable {
         }
         Shape::Ellipse => rough_ellipse(&mut d.stroke, b.center(), b.size() * 0.5, r, &mut rng),
         Shape::Line | Shape::Arrow => {
-            let (a, e) = (el.points[0], el.points[el.points.len() - 1]);
-            rough_line(&mut d.stroke, a, e, r, 2, &mut rng);
-            if el.shape == Shape::Arrow && (e - a).len() > 2.0 {
-                for wing in arrowhead(e, a, (e - a).len(), el.style.width, el.style.arrowhead) {
-                    rough_line(&mut d.stroke, e, wing, r * 0.5, 2, &mut rng);
+            if let [only] = el.points[..] {
+                rough_line(&mut d.stroke, only, only, r, 2, &mut rng);
+            }
+            for seg in el.points.windows(2) {
+                rough_line(&mut d.stroke, seg[0], seg[1], r, 2, &mut rng);
+            }
+            if let Some((tail, tip, len)) = arrow_tip(el).filter(|_| el.shape == Shape::Arrow) {
+                for wing in arrowhead(tip, tail, len, el.style.width, el.style.arrowhead) {
+                    rough_line(&mut d.stroke, tip, wing, r * 0.5, 2, &mut rng);
                 }
             }
         }

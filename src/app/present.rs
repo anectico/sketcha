@@ -11,8 +11,8 @@ impl Whiteboard {
         self.finish_editing();
         self.menu = None;
         let start = self.selected.iter().find_map(|id| frames.iter().position(|f| f == id)).unwrap_or(0);
+        self.cancel_drag();
         self.selected.clear();
-        self.drag = Drag::None;
         self.present = Some(Present { frames, index: start, saved: self.view(), fitted_for: self.viewport });
         self.go_to_slide(start as isize, false, cx);
     }
@@ -30,6 +30,7 @@ impl Whiteboard {
         let r = self.get(id)?.bounds();
         let s = r.size();
         let zoom = (self.viewport.x / s.x.max(1.0)).min(self.viewport.y / s.y.max(1.0)) * 0.96;
+        let zoom = zoom.clamp(0.05, 30.0);
         Some(View { zoom, pan: self.viewport * (0.5 / zoom) - r.center() })
     }
 

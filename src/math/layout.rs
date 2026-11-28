@@ -59,10 +59,18 @@ pub(crate) fn spacing(prev: Class, cur: Class) -> f32 {
     match (prev, cur) {
         (_, Bin) | (Bin, _) => 4.0 / 18.0,
         (Rel, Rel) | (Rel, Punct) | (Rel, Close) | (Open, Rel) => 0.0,
-        (_, Rel) | (Rel, _) => 5.0 / 18.0,
         (Punct, _) => 3.0 / 18.0,
+        (_, Rel) | (Rel, _) => 5.0 / 18.0,
         (Op, Ord) | (Ord, Op) | (Op, Op) | (Close, Op) | (Op, Inner) | (Inner, Op) => 3.0 / 18.0,
-        (Inner, Ord) | (Ord, Inner) | (Inner, Inner) | (Close, Inner) | (Inner, Open) => 3.0 / 18.0,
+        (Inner, Ord) | (Ord, Inner) | (Inner, Inner) | (Close, Inner) | (Inner, Open) | (Inner, Punct) => 3.0 / 18.0,
+        _ => 0.0,
+    }
+}
+
+pub(crate) fn script_spacing(prev: Class, cur: Class) -> f32 {
+    use Class::*;
+    match (prev, cur) {
+        (Op, Ord) | (Ord, Op) | (Op, Op) | (Close, Op) | (Inner, Op) => 3.0 / 18.0,
         _ => 0.0,
     }
 }
@@ -83,9 +91,7 @@ pub(crate) fn layout_row(ctx: &mut Ctx, nodes: &[Node], st: MStyle) -> MathLayou
             }
         }
         if let (Some(p), Some(c)) = (prev, class) {
-            if st <= MStyle::Text {
-                x += spacing(p, c) * size;
-            }
+            x += if st <= MStyle::Text { spacing(p, c) } else { script_spacing(p, c) } * size;
         }
         let b = layout(ctx, n, st);
         out.place(&b, x, 0.0);
@@ -112,7 +118,7 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
         Node::Group(nodes) => layout_row(ctx, nodes, st),
         Node::Space(em) => MathLayout { width: em * size, ..Default::default() },
         Node::Func { name, .. } => glyph_box(ctx, name, MFont::Upright, size, false),
-        Node::BigOp { text, integral } => {
+        Node::BigOp { text, integral, .. } => {
             let gs = size * if st == MStyle::Display { if *integral { 1.9 } else { 1.5 } } else { 1.15 };
             let mut b = glyph_box(ctx, text, MFont::Symbol, gs, false);
             let (ga, gd) = if *integral { (0.82 * gs, 0.30 * gs) } else { (0.78 * gs, 0.22 * gs) };
@@ -180,8 +186,11 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
             let sp = sup.as_ref().map(|s| layout(ctx, s, ss));
             let sb = sub.as_ref().map(|s| layout(ctx, s, ss));
             let limits = match base.as_ref() {
-                Node::BigOp { integral, .. } => !integral && st == MStyle::Display,
-                Node::Func { limits, .. } => *limits && st == MStyle::Display,
+                Node::BigOp { limits, .. } | Node::Func { limits, .. } => match limits {
+                    Limits::Always => true,
+                    Limits::DisplayOnly => st == MStyle::Display,
+                    Limits::Never => false,
+                },
                 _ => false,
             };
             let mut out = MathLayout::default();
@@ -240,24 +249,29 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
             let mut out = MathLayout::default();
             let mut x = 0.0;
             let small = half * 2.0 <= 1.1 * size;
-            let put = |out: &mut MathLayout, ctx: &mut Ctx, d: &str, x: &mut f32, is_left: bool| {
+            let put = |out: &mut MathLayout, ctx: &mut Ctx, d: &str, x: &mut f32| {
                 if d == "." {
                     *x += 0.05 * size;
                     return;
                 }
-                if small {
-                    let font = if "()[]{}|".contains(d) { MFont::Upright } else { MFont::Symbol };
-                    let g = glyph_box(ctx, d, font, size, false);
-                    out.place(&g, *x, 0.0);
+                let font = if "()[]{}|".contains(d) { MFont::Upright } else { MFont::Symbol };
+                let dw = (0.32 * size + 0.05 * half).min(0.7 * size);
+                let top = -axis - half;
+                let bot = -axis + half;
+                let paths = if small { Vec::new() } else { delimiter_path(d, *x, dw, top, bot, -axis) };
+                if paths.is_empty() {
+                    let gs = if small { size } else { 2.0 * half / 1.02 };
+                    let mut g = glyph_box(ctx, d, font, gs, false);
+                    let dy = if small { 0.0 } else { (g.ascent - g.descent) / 2.0 - axis };
+                    out.place(&g, *x, dy);
+                    g.ascent -= dy;
+                    g.descent += dy;
                     out.ascent = out.ascent.max(g.ascent);
                     out.descent = out.descent.max(g.descent);
                     *x += g.width;
                 } else {
-                    let dw = (0.32 * size + 0.05 * half).min(0.7 * size);
-                    let top = -axis - half;
-                    let bot = -axis + half;
                     let lw = (0.07 * size).max(1.0);
-                    for p in delimiter_path(d, *x, dw, top, bot, -axis, is_left) {
+                    for p in paths {
                         out.paths.push((p, lw));
                     }
                     out.ascent = out.ascent.max(-top + lw);
@@ -265,10 +279,10 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
                     *x += dw;
                 }
             };
-            put(&mut out, ctx, left, &mut x, true);
+            put(&mut out, ctx, left, &mut x);
             out.place(&b, x + 0.04 * size, 0.0);
             x += b.width + 0.08 * size;
-            put(&mut out, ctx, right, &mut x, false);
+            put(&mut out, ctx, right, &mut x);
             out.width = x;
             out.ascent = out.ascent.max(b.ascent);
             out.descent = out.descent.max(b.descent);
@@ -285,6 +299,9 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
             let narrow = w < 0.7 * size;
             let (x0, x1) = if narrow { (w * 0.5 - 0.22 * size, w * 0.5 + 0.22 * size) } else { (0.05 * w, 0.95 * w) };
             let (x0, x1) = if narrow { (x0 + 0.06 * size, x1 + 0.06 * size) } else { (x0, x1) };
+            if !matches!(kind, Accent::Overline | Accent::Underline) {
+                out.width = w.max(x1);
+            }
             let y = -b.ascent - 0.08 * size;
             let lw = t;
             match kind {
@@ -346,7 +363,7 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
             let row_desc: Vec<f32> = cells.iter().map(|r| r.iter().map(|b| b.descent).fold(0.25 * size, f32::max)).collect();
             let gap_y = 0.3 * size;
             let gap_x = 0.9 * size;
-            let col_gap = |a: char| if a == 'r' { 0.15 * size } else { gap_x };
+            let col_gap = |a: char| if a == 'R' { 0.15 * size } else { gap_x };
             let total_h: f32 = row_asc.iter().sum::<f32>() + row_desc.iter().sum::<f32>() + gap_y * (cells.len().max(1) - 1) as f32;
             let mut y = -axis - total_h / 2.0;
             let mut out = MathLayout::default();
@@ -357,7 +374,7 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
                     let a = align.get(c).copied().unwrap_or('c');
                     let off = match a {
                         'l' => 0.0,
-                        'r' => col_w[c] - b.width,
+                        'r' | 'R' => col_w[c] - b.width,
                         _ => (col_w[c] - b.width) / 2.0,
                     };
                     out.place(b, x + off, base);
@@ -374,7 +391,7 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
     }
 }
 
-pub(crate) fn delimiter_path(d: &str, x: f32, w: f32, top: f32, bot: f32, mid: f32, is_left: bool) -> Vec<Vec<V2>> {
+pub(crate) fn delimiter_path(d: &str, x: f32, w: f32, top: f32, bot: f32, mid: f32) -> Vec<Vec<V2>> {
     let h = bot - top;
     let opening = match d {
         ")" => "(",
@@ -385,7 +402,6 @@ pub(crate) fn delimiter_path(d: &str, x: f32, w: f32, top: f32, bot: f32, mid: f
         "⌉" => "⌈",
         other => other,
     };
-    let _ = is_left;
     let is_left = opening == d;
     let mk = |pts: Vec<V2>| pts.into_iter().map(|p| if is_left { v2(x + p.x, p.y) } else { v2(x + w - p.x, p.y) }).collect::<Vec<_>>();
     match opening {

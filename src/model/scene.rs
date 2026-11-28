@@ -257,6 +257,7 @@ pub const FRAME_LABEL_FS: f32 = 15.0;
 pub const FRAME_LABEL_GAP: f32 = 6.0;
 pub const MAX_TABLE_ROWS: usize = 500;
 pub const MAX_TABLE_COLS: usize = 100;
+const FRAME_ROW_TOLERANCE: f32 = 80.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Table {
@@ -487,7 +488,7 @@ impl Element {
     }
 
     pub fn hit(&self, p: V2, tol: f32) -> bool {
-        let tol = tol + self.style.width * 0.5;
+        let tol = tol + self.style.width * self.stroke_half_width_factor();
         if self.shape.is_block() {
             return self.bounds().inflate(tol).contains(p);
         }
@@ -508,6 +509,14 @@ impl Element {
         polyline_distance(&self.points, false, p) <= tol
     }
 
+    pub fn stroke_half_width_factor(&self) -> f32 {
+        if self.pressures.is_empty() {
+            return 0.5;
+        }
+        let peak = self.pressures.iter().fold(0.0f32, |acc, p| acc.max(p.clamp(0.0, 1.0)));
+        0.2 + peak * 1.1
+    }
+
     pub fn translate(&mut self, d: V2) {
         for p in &mut self.points {
             *p = *p + d;
@@ -526,7 +535,7 @@ impl Element {
 
     pub fn frame_label_rect(&self) -> Rect {
         let b = self.bounds();
-        let w = (self.text.len().max(5) as f32 * FRAME_LABEL_FS * 0.6 + 8.0).min(b.size().x.max(60.0));
+        let w = (self.text.len().max(5) as f32 * FRAME_LABEL_FS * 0.6 + 8.0 + FRAME_LABEL_FS * 2.4).min(b.size().x.max(60.0));
         let h = FRAME_LABEL_FS * TEXT_LINE_HEIGHT;
         let min = v2(b.min.x, b.min.y - FRAME_LABEL_GAP - h);
         Rect { min, max: min + v2(w, h) }
@@ -707,9 +716,10 @@ impl Doc {
         let mut idx: Vec<usize> = (0..self.elements.len())
             .filter(|i| self.layer(self.elements[*i].layer).is_none_or(|l| l.visible))
             .collect();
+        let rank: std::collections::HashMap<u32, usize> = self.layers.iter().enumerate().map(|(i, l)| (l.id, i)).collect();
         idx.sort_by_key(|i| {
             let e = &self.elements[*i];
-            (self.layer_index(e.layer), e.shape != Shape::Frame)
+            (rank.get(&e.layer).copied().unwrap_or(0), e.shape != Shape::Frame)
         });
         idx
     }
@@ -725,10 +735,20 @@ impl Doc {
             .filter(|e| e.shape == Shape::Frame && self.layer(e.layer).is_none_or(|l| l.visible))
             .map(|e| (e.bounds(), e.id))
             .collect();
-        f.sort_by(|(a, _), (b, _)| {
-            let row = |r: &Rect| (r.min.y / 80.0).round() as i64;
-            row(a).cmp(&row(b)).then(a.min.x.total_cmp(&b.min.x))
-        });
-        f.into_iter().map(|(_, id)| id).collect()
+        f.sort_by(|(a, _), (b, _)| a.min.y.total_cmp(&b.min.y));
+        let mut row = 0usize;
+        let mut row_top = f.first().map_or(0.0, |(r, _)| r.min.y);
+        let mut keyed: Vec<(usize, f32, u64)> = f
+            .into_iter()
+            .map(|(r, id)| {
+                if r.min.y - row_top > FRAME_ROW_TOLERANCE {
+                    row += 1;
+                    row_top = r.min.y;
+                }
+                (row, r.min.x, id)
+            })
+            .collect();
+        keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        keyed.into_iter().map(|(_, _, id)| id).collect()
     }
 }

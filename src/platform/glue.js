@@ -6,68 +6,78 @@ function openDb(version) {
     r.onupgradeneeded = () => {
       if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE);
     };
-    r.onsuccess = () => res(r.result);
+    let blocked = false;
+    r.onblocked = () => {
+      blocked = true;
+      reportBlocked();
+      rej(new Error('The board database is blocked by another ex-concept tab'));
+    };
+    r.onsuccess = () => { if (blocked) r.result.close(); else res(r.result); };
     r.onerror = () => rej(r.error);
   });
 }
+let blockedReported = false;
+function reportBlocked() {
+  if (blockedReported) return;
+  blockedReported = true;
+  INBOX.push({ t: 'err', m: 'Storage is blocked by another ex-concept tab — close it and reload, changes are not saved' });
+}
 function db() {
   if (!dbp) {
-    dbp = (async () => {
+    const p = (async () => {
       let d = await openDb();
       if (!d.objectStoreNames.contains(STORE)) {
         const v = d.version + 1;
         d.close();
         d = await openDb(v);
       }
-      d.onversionchange = () => { d.close(); dbp = null; };
+      const forget = () => { if (dbp === p) dbp = null; };
+      d.onversionchange = () => { d.close(); forget(); };
+      d.onclose = forget;
       return d;
-    })().catch((e) => { dbp = null; throw e; });
+    })().catch((e) => { if (dbp === p) dbp = null; throw e; });
+    dbp = p;
   }
   return dbp;
 }
+async function withStore(mode, op) {
+  for (let attempt = 0; ; attempt++) {
+    const p = db();
+    const d = await p;
+    try {
+      return await new Promise((res, rej) => {
+        const t = d.transaction(STORE, mode);
+        const r = op(t.objectStore(STORE));
+        t.oncomplete = () => res(r.result);
+        t.onerror = () => rej(t.error);
+        t.onabort = () => rej(t.error);
+      });
+    } catch (e) {
+      if (attempt > 0 || !e || e.name !== 'InvalidStateError') throw e;
+      if (dbp === p) dbp = null;
+      d.close();
+    }
+  }
+}
 export async function idb_del(key) {
-  const d = await db();
-  await new Promise((res, rej) => {
-    const t = d.transaction(STORE, 'readwrite');
-    t.objectStore(STORE).delete(key);
-    t.oncomplete = () => res();
-    t.onerror = () => rej(t.error);
-    t.onabort = () => rej(t.error);
-  });
+  await withStore('readwrite', (s) => s.delete(key));
   return true;
 }
 export async function idb_keys(prefix) {
-  const d = await db();
-  const keys = await new Promise((res, rej) => {
-    const r = d.transaction(STORE).objectStore(STORE).getAllKeys();
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  });
+  const keys = await withStore('readonly', (s) => s.getAllKeys());
   return JSON.stringify(keys.filter((k) => typeof k === 'string' && k.startsWith(prefix)));
 }
 export async function idb_get(key) {
-  const d = await db();
-  return await new Promise((res, rej) => {
-    const r = d.transaction(STORE).objectStore(STORE).get(key);
-    r.onsuccess = () => res(r.result ?? null);
-    r.onerror = () => rej(r.error);
-  });
+  return (await withStore('readonly', (s) => s.get(key))) ?? null;
 }
 export async function idb_set(key, value) {
-  const d = await db();
-  await new Promise((res, rej) => {
-    const t = d.transaction(STORE, 'readwrite');
-    t.objectStore(STORE).put(value, key);
-    t.oncomplete = () => res();
-    t.onerror = () => rej(t.error);
-    t.onabort = () => rej(t.error);
-  });
+  await withStore('readwrite', (s) => s.put(value, key));
   return true;
 }
 export function ls_get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
 export function ls_remove(key) { try { localStorage.removeItem(key); } catch (e) {} }
 export function request_persist() {
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
 }
 function save_blob(name, blob) {
   const url = URL.createObjectURL(blob);
@@ -86,6 +96,7 @@ export function pick_text_file(accept) {
     const done = (v) => { input.remove(); res(v); };
     input.addEventListener('change', async () => {
       const f = input.files && input.files[0];
+      if (f && f.size > MAX_BOARD_FILE) { INBOX.push({ t: 'err', m: `${f.name} is too large to open` }); done(null); return; }
       try { done(f ? await f.text() : null); } catch (e) { done(null); }
     });
     input.addEventListener('cancel', () => done(null));
@@ -93,7 +104,9 @@ export function pick_text_file(accept) {
   });
 }
 const MAX_DIM = 2048;
+const MAX_BOARD_FILE = 256 * 1024 * 1024;
 const IMGS = new Map();
+const BOARDS = new Map();
 let imgKey = 1;
 const INBOX = [];
 function blobToDataUrl(blob) {
@@ -138,6 +151,15 @@ export async function decode_image(src) {
 }
 function queueFiles(files, x, y) {
   for (const f of files) {
+    if (/\.json$/i.test(f.name) || f.type === 'application/json') {
+      if (f.size > MAX_BOARD_FILE) { INBOX.push({ t: 'err', m: `${f.name} is too large to open` }); continue; }
+      f.text().then((s) => {
+        const k = imgKey++;
+        BOARDS.set(k, s);
+        INBOX.push({ t: 'board', k });
+      }, () => INBOX.push({ t: 'err', m: `Couldn't read ${f.name}` }));
+      continue;
+    }
     if (!f.type.startsWith('image/')) { INBOX.push({ t: 'err', m: `${f.name} is not an image` }); continue; }
     decodeBlob(f, null).then((d) => {
       const k = imgKey++;
@@ -148,6 +170,7 @@ function queueFiles(files, x, y) {
   }
 }
 export function take_image(k) { const d = IMGS.get(k); IMGS.delete(k); return d ?? null; }
+export function take_board(k) { const s = BOARDS.get(k); BOARDS.delete(k); return s ?? null; }
 export function pick_images() {
   const input = document.createElement('input');
   input.type = 'file'; input.accept = 'image/*'; input.multiple = true; input.style.display = 'none';
@@ -190,7 +213,7 @@ export function install() {
       return;
     }
     pen.isPen = e.pointerType === 'pen';
-    if (pen.isPen) { pen.pressure = e.pressure || 0.5; pen.at = performance.now(); }
+    if (pen.isPen && e.type !== 'pointerup' && e.type !== 'pointercancel') { pen.pressure = e.pressure || 0.5; pen.at = performance.now(); }
   };
   for (const t of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) window.addEventListener(t, onPointer, opt);
   window.addEventListener('dragover', (e) => { e.preventDefault(); }, { capture: true });
@@ -215,6 +238,7 @@ export function format_time(ms) {
     : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
   return d.toLocaleString(undefined, opts);
 }
+const MAX_CANVAS_SIDE = 16384, MAX_CANVAS_AREA = 16777216;
 export function svg_to_png(svg, w, h, scale) {
   return new Promise((res, rej) => {
     const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
@@ -222,10 +246,11 @@ export function svg_to_png(svg, w, h, scale) {
     img.onload = () => {
       setTimeout(() => {
         try {
+          const s = Math.min(scale, MAX_CANVAS_SIDE / w, MAX_CANVAS_SIDE / h, Math.sqrt(MAX_CANVAS_AREA / (w * h)));
           const c = document.createElement('canvas');
-          c.width = Math.ceil(w * scale); c.height = Math.ceil(h * scale);
+          c.width = Math.max(1, Math.floor(w * s)); c.height = Math.max(1, Math.floor(h * s));
           const g = c.getContext('2d');
-          g.scale(scale, scale);
+          g.scale(s, s);
           g.drawImage(img, 0, 0, w, h);
           c.toBlob((b) => b ? b.arrayBuffer().then((a) => res(new Uint8Array(a)), rej) : rej('encode failed'), 'image/png');
         } catch (e) { rej(e); } finally { URL.revokeObjectURL(url); }

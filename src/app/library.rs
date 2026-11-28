@@ -32,7 +32,7 @@ impl Whiteboard {
         };
         let avail = self.viewport - v2(500., 220.);
         let s = b.size();
-        let zoom = (avail.x.max(200.) / s.x.max(1.)).min(avail.y.max(200.) / s.y.max(1.)).min(1.0);
+        let zoom = (avail.x.max(200.) / s.x.max(1.)).min(avail.y.max(200.) / s.y.max(1.)).clamp(0.05, 1.0);
         let center = b.center() + v2(-30. / zoom, 10. / zoom);
         self.set_view(View { zoom, pan: self.viewport * (0.5 / zoom) - center });
     }
@@ -49,7 +49,7 @@ impl Whiteboard {
         let name = els
             .iter()
             .find(|e| matches!(e.shape, Shape::Text | Shape::Frame) && !e.text.is_blank())
-            .map(|e| e.text.to_string().lines().next().unwrap_or("").chars().take(18).collect::<String>())
+            .map(|e| e.text.to_string().lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(18).collect::<String>())
             .unwrap_or_else(|| format!("Item {}", self.library.len() + 1));
         self.library.push(LibItem { name: name.clone(), elements: els });
         self.side = Some(Side::Library);
@@ -75,14 +75,16 @@ impl Whiteboard {
     }
 
     pub fn insert_elements(&mut self, els: Vec<Element>) {
-        if els.is_empty() || self.preview.is_some() {
+        if els.is_empty() || self.preview.is_some() || self.present.is_some() {
             return;
         }
         self.finish_editing();
         let b = els.iter().map(|e| e.bounds()).reduce(|a, c| a.union(&c)).unwrap();
         let center = self.view().to_world(self.viewport * 0.5);
         let ungrouped = els.len() > 1 && els.iter().all(|e| e.group.is_none());
-        self.duplicate(els, center - b.center());
+        if !self.duplicate(els, center - b.center(), false) {
+            return;
+        }
         if ungrouped {
             let d = self.doc_mut();
             let gid = d.next_id;
@@ -92,6 +94,6 @@ impl Whiteboard {
                 e.group = Some(gid);
             }
         }
-        self.tool = Tool::Select;
+        self.set_tool(Tool::Select);
     }
 }

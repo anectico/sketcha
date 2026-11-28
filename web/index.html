@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ex-concept · GPUI whiteboard</title>
   <style>
+    :root { color-scheme: light dark; }
     html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+    @media (prefers-color-scheme: dark) { html, body { background: #121214; } }
     #loading { position: fixed; inset: 0; display: grid; place-items: center;
       font: 14px system-ui, sans-serif; color: #8b8b9a; }
   </style>

@@ -65,9 +65,28 @@ impl Whiteboard {
                     self.move_cell(0, if m.shift { -1 } else { 1 }, !m.shift)
                 }
                 "tab" if is_code => self.insert_text("    "),
-                "backspace" => self.delete_back(m.alt || cmd),
+                "backspace" if m.platform => {
+                    let caret = ed.caret;
+                    let line_start = self.edit_text().map_or(caret, |t| t.index_at(t.line_col(caret).0, 0));
+                    if let Some(ed) = self.editing.as_mut().filter(|ed| ed.anchor == ed.caret && line_start < caret) {
+                        ed.anchor = line_start;
+                    }
+                    self.delete_back(false);
+                }
+                "backspace" => self.delete_back(m.alt || m.control),
                 "delete" => self.delete_forward(),
-                "left" | "right" | "up" | "down" | "home" | "end" => self.move_caret(key, m.shift, m.alt),
+                "left" | "right" | "up" | "down" | "home" | "end" => {
+                    let key = match key {
+                        "left" if m.platform => "home",
+                        "right" if m.platform => "end",
+                        "up" if m.platform => "top",
+                        "down" if m.platform => "bottom",
+                        "home" if cmd => "top",
+                        "end" if cmd => "bottom",
+                        other => other,
+                    };
+                    self.move_caret(key, m.shift, m.alt || m.control);
+                }
                 "a" if cmd => {
                     let n = self.edit_text().map_or(0, |t| t.len());
                     let ed = self.editing.as_mut().unwrap();
@@ -95,7 +114,7 @@ impl Whiteboard {
                 #[cfg(not(target_family = "wasm"))]
                 "v" if cmd => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                        self.insert_text(&text);
+                        self.paste_into_editor(&text);
                     }
                 }
                 "z" | "y" if cmd => {
@@ -110,8 +129,27 @@ impl Whiteboard {
             return;
         }
 
+        let nudge = if m.shift { 10.0 } else { 1.0 };
+        let digit_tool = key.parse::<usize>().ok().and_then(|d| match d {
+            0 => Some(Tool::Eraser),
+            d => Tool::ALL.get(d).copied(),
+        });
+        let edits_board = if cmd {
+            matches!(key, "z" | "y" | "a" | "d" | "x" | "v" | "b" | "g" | "s" | "o")
+                || (m.shift && matches!(key, "enter" | "e"))
+        } else {
+            matches!(key, "f5" | "delete" | "backspace" | "escape" | "enter")
+                || (!self.selected.is_empty() && matches!(key, "left" | "right" | "up" | "down"))
+                || (!(key == "d" && m.alt && m.shift) && Tool::from_key(key).or(digit_tool).is_some())
+        };
+        let was_dragging = !matches!(self.drag, Drag::None | Drag::Panning { .. });
+        if edits_board && was_dragging {
+            self.cancel_drag();
+        }
+
         if cmd {
             match key {
+                "z" | "y" if was_dragging => {}
                 "z" if m.shift => self.redo(),
                 "z" => self.undo(),
                 "y" => self.redo(),
@@ -119,7 +157,9 @@ impl Whiteboard {
                     let doc = self.doc();
                     self.selected = doc.elements.iter().filter(|e| doc.is_editable(e)).map(|e| e.id).collect()
                 }
-                "d" => self.duplicate(self.selected_elements(), v2(12., 12.)),
+                "d" => {
+                    self.duplicate(self.selected_elements(), v2(12., 12.), true);
+                }
                 "c" | "x" if !self.selected.is_empty() => {
                     self.clipboard = self.selected_elements();
                     cx.write_to_clipboard(ClipboardItem::new_string(CLIP_MARKER.to_string()));
@@ -134,10 +174,10 @@ impl Whiteboard {
                     }
                 }
                 "b" => {
-                    let bold = !self
-                        .selected_elements()
-                        .first()
-                        .is_some_and(|e| e.text.marks.first().is_some_and(|m| m.bold));
+                    let first_mark = |e: &Element| {
+                        e.text.marks.first().or_else(|| e.table.as_ref()?.cells.iter().flatten().find_map(|c| c.marks.first())).copied()
+                    };
+                    let bold = !self.selected_elements().iter().find_map(first_mark).is_some_and(|m| m.bold);
                     self.apply_mark(|mk| mk.bold = bold);
                 }
                 "g" if m.shift => self.ungroup_selected(),
@@ -158,11 +198,6 @@ impl Whiteboard {
             return;
         }
 
-        let nudge = if m.shift { 10.0 } else { 1.0 };
-        let digit_tool = key.parse::<usize>().ok().and_then(|d| match d {
-            0 => Some(Tool::Eraser),
-            d => Tool::ALL.get(d).copied(),
-        });
         match key {
             "d" if m.alt && m.shift => self.set_dark(!self.dark),
             "f5" => self.start_presenting(cx),
@@ -189,12 +224,7 @@ impl Whiteboard {
                     "up" => v2(0., -nudge),
                     _ => v2(0., nudge),
                 };
-                self.begin();
-                let sel = self.selected.clone();
-                for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
-                    el.translate(d);
-                }
-                self.commit();
+                self.move_units(vec![(self.selected.clone(), d)]);
             }
             _ => match Tool::from_key(key).or(digit_tool) {
                 Some(t) => self.set_tool(t),

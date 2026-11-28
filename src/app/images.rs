@@ -5,6 +5,14 @@ impl Whiteboard {
         if self.preview.is_some() || self.present.is_some() || d.w == 0 || d.h == 0 {
             return;
         }
+        if !self.loaded {
+            self.show_toast("Your boards are still loading — add the image again in a moment", cx);
+            return;
+        }
+        if !self.active_layer_editable() {
+            self.show_toast("The active layer is hidden or locked", cx);
+            return;
+        }
         let file = storage::file_id(&d.url);
         if let Some(img) = render_image(&d) {
             self.images.insert(file.clone(), ImgState::Ready(img));
@@ -26,6 +34,7 @@ impl Whiteboard {
         let max = self.viewport * (0.6 / view.zoom);
         let k = (max.x / w).min(max.y / h).min(1.0);
         let size = v2(w * k, h * k);
+        self.settle_drag(cx);
         self.begin();
         let mut style = self.style;
         style.opacity = 1.0;
@@ -47,17 +56,23 @@ impl Whiteboard {
             cx.spawn(async move |this, cx| {
                 let url = match known {
                     Some(u) => Some(u),
-                    None => storage::load_file(&id).await,
+                    None => read_file_retrying(&id, cx).await,
                 };
                 let dec = match &url {
                     Some(u) => web::decode_url(u).await,
                     None => None,
                 };
                 let _ = this.update(cx, |this, cx| {
+                    if !matches!(this.images.get(&id), Some(ImgState::Loading)) {
+                        return;
+                    }
                     match (dec.as_ref().and_then(render_image), url) {
                         (Some(img), Some(url)) => {
                             this.images.insert(id.clone(), ImgState::Ready(img));
                             this.files.insert(id, url);
+                        }
+                        (_, None) if this.files.contains_key(&id) => {
+                            this.images.remove(&id);
                         }
                         _ => {
                             this.images.insert(id, ImgState::Missing);
@@ -90,4 +105,14 @@ impl Whiteboard {
         }
         any
     }
+}
+
+async fn read_file_retrying(id: &str, cx: &mut gpui::AsyncApp) -> Option<String> {
+    for attempt in 1..=5 {
+        match storage::read_file(id).await {
+            Ok(found) => return found,
+            Err(()) => cx.background_executor().timer(Duration::from_secs(3 * attempt)).await,
+        }
+    }
+    None
 }

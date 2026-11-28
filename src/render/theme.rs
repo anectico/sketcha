@@ -36,6 +36,7 @@ pub fn ui(c: u32) -> u32 {
         0xe03131 => 0xff6b6b,
         0x343a40 => 0xdee2e6,
         0xadb5bd => 0x6c737a,
+        crate::app::ACCENT => crate::app::ACCENT,
         c => canvas(c),
     }
 }

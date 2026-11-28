@@ -4,19 +4,12 @@ impl Whiteboard {
     pub(crate) fn hit_test(&self, p: V2) -> Option<u64> {
         let tol = 6.0 / self.view().zoom;
         let doc = self.doc();
-        if let Some(f) = doc
-            .elements
-            .iter()
-            .find(|e| e.shape == Shape::Frame && doc.is_editable(e) && e.frame_label_rect().contains(p))
-        {
+        let order = doc.paint_order();
+        let top_down = || order.iter().rev().map(|i| &doc.elements[*i]).filter(|e| doc.is_editable(e));
+        if let Some(f) = top_down().find(|e| e.shape == Shape::Frame && e.frame_label_rect().contains(p)) {
             return Some(f.id);
         }
-        doc.paint_order()
-            .into_iter()
-            .rev()
-            .map(|i| &doc.elements[i])
-            .find(|e| doc.is_editable(e) && e.hit(p, tol))
-            .map(|e| e.id)
+        top_down().find(|e| e.hit(p, tol)).map(|e| e.id)
     }
 
     pub fn selection_pad(&self) -> f32 {

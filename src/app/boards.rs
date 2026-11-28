@@ -15,6 +15,7 @@ impl Whiteboard {
         self.selected.clear();
         self.cancel_drag();
         self.cache.clear();
+        self.invalidate_math();
         self.confirm_close = None;
     }
 
@@ -41,6 +42,8 @@ impl Whiteboard {
         }
         self.save();
         let uid = removed.uid;
+        self.edited.remove(&uid);
+        self.last_version.remove(&uid);
         cx.spawn(async move |_, _| storage::delete_history(&uid).await).detach();
     }
 

@@ -36,6 +36,7 @@ const ISLAND_BORDER: u32 = 0xececf4;
 const MUTED: u32 = 0x8b8b9a;
 const TEXT: u32 = 0x1b1b1f;
 const SELECTION_BG: u32 = 0xb4d5fe;
+const CODE_SELECTION_BG: u32 = 0x2d5282;
 
 const STROKE_COLORS: [u32; 6] = [0x1e1e1e, 0xe03131, 0x2f9e44, 0x1971c2, 0xf08c00, 0x9c36b5];
 const FILL_COLORS: [Option<u32>; 5] = [None, Some(0xffc9c9), Some(0xb2f2bb), Some(0xa5d8ff), Some(0xffec99)];
@@ -55,6 +56,7 @@ fn drawable_key(el: &Element) -> u64 {
     for p in &el.points {
         hash_f32s(&mut h, &[p.x, p.y]);
     }
+    hash_f32s(&mut h, &el.pressures);
     let s = &el.style;
     (s.stroke, s.fill, s.fill_style as u8, s.rounded).hash(&mut h);
     hash_f32s(&mut h, &[s.width, s.roughness, s.arrowhead, el.measured.x, el.measured.y]);
@@ -73,26 +75,36 @@ fn text_key<H: Hasher>(h: &mut H, t: &RichText) {
     }
 }
 
-fn measure_line(window: &Window, s: String, family: &'static str, fs: f32) -> f32 {
-    if s.is_empty() {
+fn measure_line(window: &Window, t: &RichText, line: std::ops::Range<usize>, family: &'static str, fs: f32) -> f32 {
+    if line.is_empty() {
         return 0.0;
     }
-    let run = TextRun {
-        len: s.len(),
-        font: font(family),
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    f32::from(window.text_system().shape_line(SharedString::from(s), gpui::px(fs), &[run], None).width())
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut last_bold = None;
+    for i in line.clone() {
+        let bold = t.marks[i].bold;
+        let len = t.chars[i].len_utf8();
+        match runs.last_mut() {
+            Some(run) if last_bold == Some(bold) => run.len += len,
+            _ => {
+                let mut f = font(family);
+                if bold {
+                    f.weight = FontWeight::BOLD;
+                }
+                runs.push(text_run(len, f, gpui::black()));
+                last_bold = Some(bold);
+            }
+        }
+    }
+    let s = t.slice(line);
+    f32::from(window.text_system().shape_line(SharedString::from(s), gpui::px(fs), &runs, None).width())
 }
 
 fn measure_text(window: &Window, t: &RichText, family: &'static str, fs: f32) -> V2 {
     let lines = t.lines();
     let w = lines
         .iter()
-        .map(|l| measure_line(window, t.slice(l.clone()), family, fs) * 1.04)
+        .map(|l| measure_line(window, t, l.clone(), family, fs) * 1.04)
         .fold(0.0, f32::max);
     v2(w.max(fs * 0.3), lines.len() as f32 * fs * TEXT_LINE_HEIGHT)
 }
@@ -133,7 +145,7 @@ struct CStyle {
     selected: bool,
 }
 
-fn styled(chars: &[char], styles: &[CStyle]) -> StyledText {
+fn styled(chars: &[char], styles: &[CStyle], alpha: f32, code: bool) -> StyledText {
     let s: String = chars.iter().collect();
     let mut highlights = Vec::new();
     let mut byte = 0;
@@ -149,8 +161,12 @@ fn styled(chars: &[char], styles: &[CStyle]) -> StyledText {
             highlights.push((
                 start..byte,
                 HighlightStyle {
-                    color: st.color.map(paint::color),
-                    background_color: if st.selected { Some(color(SELECTION_BG)) } else { st.bg.map(paint::color) },
+                    color: st.color.map(|c| paint::color_a(c, alpha)),
+                    background_color: match (st.selected, code) {
+                        (true, true) => Some(paint::color(CODE_SELECTION_BG)),
+                        (true, false) => Some(color(SELECTION_BG)),
+                        _ => st.bg.map(|c| paint::color_a(c, alpha)),
+                    },
                     font_weight: st.bold.then_some(FontWeight::BOLD),
                     ..Default::default()
                 },
@@ -166,6 +182,7 @@ struct LinesSpec<'a> {
     fs: f32,
     caret: Option<usize>,
     sel: std::ops::Range<usize>,
+    alpha: f32,
 }
 
 fn render_lines(spec: LinesSpec) -> gpui::Div {
@@ -203,19 +220,29 @@ fn render_lines(spec: LinesSpec) -> gpui::Div {
         match caret_col {
             Some(k) => {
                 if k > 0 {
-                    row = row.child(styled(&chars[..k], &styles[..k]));
+                    row = row.child(styled(&chars[..k], &styles[..k], spec.alpha, spec.code));
                 }
                 row = row.child(div().w(px(2.)).h(px(spec.fs * 1.05)).bg(color(ACCENT)).flex_none());
                 if k < chars.len() {
-                    row = row.child(styled(&chars[k..], &styles[k..]));
+                    row = row.child(styled(&chars[k..], &styles[k..], spec.alpha, spec.code));
                 }
             }
-            None if !chars.is_empty() => row = row.child(styled(chars, &styles)),
+            None if !chars.is_empty() => row = row.child(styled(chars, &styles, spec.alpha, spec.code)),
             None => {}
         }
         col = col.child(row);
     }
     col
+}
+
+fn ui_font_with_symbol_fallback() -> gpui::Font {
+    let mut f = font(UI_FONT);
+    f.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![MONO_FONT.to_string()]));
+    f
+}
+
+fn element_count(n: usize) -> String {
+    if n == 1 { "1 element".to_string() } else { format!("{n} elements") }
 }
 
 fn island() -> gpui::Div {
@@ -336,7 +363,7 @@ impl Whiteboard {
         for i in order {
             let el = &self.boards[self.active].elements[i];
             let b = el.bounds();
-            if !vp.intersects(&b.inflate(el.style.width * 2.0)) {
+            if !vp.intersects(&rough::ink_bounds(el).inflate(el.style.width)) {
                 continue;
             }
             let key = drawable_key(el);
@@ -393,7 +420,9 @@ impl Whiteboard {
                 let o = e.points[0] + t.cell_origin(r, c);
                 Rect { min: o, max: o + v2(t.cols[c], t.rows[r]) }
             }),
-            Some(Target::Text(id)) => self.get(id).map(|e| e.bounds().inflate(pad)),
+            Some(Target::Text(id)) => self.get(id).map(|e| {
+                if e.shape == Shape::Frame { e.frame_label_rect() } else { e.bounds().inflate(pad) }
+            }),
             _ => None,
         };
         Frame {
@@ -437,7 +466,10 @@ impl Whiteboard {
             let el = &doc.elements[i];
             if el.shape == Shape::Frame && clip.is_none() {
                 let r = el.frame_label_rect();
-                if !vp.intersects(&r) {
+                let label_w = el.bounds().size().x.max(60.0);
+                let editing = edit.filter(|e| e.target == Target::Text(el.id));
+                let reach = Rect { min: r.min, max: v2(r.min.x + label_w, r.max.y) };
+                if editing.is_none() && !vp.intersects(&reach) {
                     continue;
                 }
                 let fs = FRAME_LABEL_FS * view.zoom;
@@ -445,8 +477,9 @@ impl Whiteboard {
                     continue;
                 }
                 let o = view.to_screen(r.min + v2(2., 0.));
-                let editing = edit.filter(|e| e.target == Target::Text(el.id));
                 let n = numbers.iter().position(|f| *f == el.id).map(|n| n + 1);
+                let badge_room = if n.is_some() { fs * 2.4 } else { 0. };
+                let label_room = ((label_w - 2.) * view.zoom - badge_room).max(fs);
                 let mut row = div()
                     .absolute()
                     .left(px(o.x))
@@ -460,12 +493,19 @@ impl Whiteboard {
                     .text_color(ink_a(0x6c6c80, 1.0))
                     .whitespace_nowrap();
                 row = match editing {
-                    Some(e) => row.child(render_lines(LinesSpec { text: &el.text, code: false, fs, caret: Some(e.caret), sel: e.sel() })),
-                    None => row.child(el.text.to_string()),
+                    Some(e) => row.child(render_lines(LinesSpec { text: &el.text, code: false, fs, caret: Some(e.caret), sel: e.sel(), alpha: 1.0 })),
+                    None => row.child(
+                        div()
+                            .max_w(px(label_room))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(el.text.to_string()),
+                    ),
                 };
                 if let Some(n) = n {
                     row = row.child(
                         div()
+                            .flex_none()
                             .px(px(fs * 0.35))
                             .rounded(px(fs * 0.3))
                             .bg(ink_a(0xe9ecef, 1.0))
@@ -517,7 +557,7 @@ impl Whiteboard {
                                 .text_size(px(sfs))
                                 .line_height(px(sfs * TEXT_LINE_HEIGHT))
                                 .text_color(color(0x343a40))
-                                .child(render_lines(LinesSpec { text: &el.text, code: false, fs: sfs, caret, sel })),
+                                .child(render_lines(LinesSpec { text: &el.text, code: false, fs: sfs, caret, sel, alpha: 1.0 })),
                         )
                         .child(
                             div()
@@ -558,7 +598,7 @@ impl Whiteboard {
                             .text_size(px(fs))
                             .line_height(px(fs * TEXT_LINE_HEIGHT))
                             .text_color(if code { paint::color_a(base, alpha) } else { ink_a(base, alpha) })
-                            .child(render_lines(LinesSpec { text: &el.text, code, fs, caret, sel })),
+                            .child(render_lines(LinesSpec { text: &el.text, code, fs, caret, sel, alpha })),
                     );
                 }
                 _ => {
@@ -584,7 +624,7 @@ impl Whiteboard {
                                     .line_height(px(fs * TEXT_LINE_HEIGHT))
                                     .text_color(ink_a(el.style.stroke, alpha))
                                     .when(t.header && r == 0, |d| d.font_weight(FontWeight::BOLD))
-                                    .child(render_lines(LinesSpec { text: cell, code: false, fs, caret, sel })),
+                                    .child(render_lines(LinesSpec { text: cell, code: false, fs, caret, sel, alpha })),
                             );
                         }
                     }
@@ -604,9 +644,17 @@ impl Whiteboard {
                     fs: 13.0,
                     caret: Some(ed.caret),
                     sel: ed.sel(),
+                    alpha: 1.0,
                 }))
                 .into_any_element(),
-            None => div().text_size(px(13.)).whitespace_nowrap().child(name.to_string()).into_any_element(),
+            None => div()
+                .text_size(px(13.))
+                .whitespace_nowrap()
+                .max_w(px(200.))
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(name.to_string())
+                .into_any_element(),
         }
     }
 }
@@ -708,19 +756,20 @@ impl Render for Whiteboard {
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| this.on_key_up(ev, cx)))
             .child(surface)
             .child(self.text_layer());
+        let chrome = div().absolute().top_0().left_0().size_full().font(ui_font_with_symbol_fallback());
         if presenting {
-            return root.children(self.present_overlay(cx)).children(self.toast_view());
+            return root.child(chrome.children(self.present_overlay(cx)).children(self.toast_view()));
         }
         let previewing = self.preview.is_some();
-        root.child(self.toolbar(cx))
+        let chrome = chrome
+            .child(self.toolbar(cx))
             .when(!previewing, |d| d.children(self.properties(cx)))
-            .child(self.top_right(cx))
             .children(self.side_panel(cx))
+            .child(self.top_right(cx))
             .child(self.bottom_left(cx))
             .child(self.board_tabs(cx))
             .child(self.status(cx))
             .child(self.file_menu(cx))
-            .children(self.templates_menu(cx))
             .children(self.preview_banner(cx))
             .children(self.toast_view())
             .when(!self.loaded, |d| {
@@ -738,6 +787,7 @@ impl Render for Whiteboard {
                         .text_color(color(MUTED))
                         .child("Loading your boards…"),
                 )
-            })
+            });
+        root.child(chrome)
     }
 }

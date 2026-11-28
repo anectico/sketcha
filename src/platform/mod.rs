@@ -9,6 +9,19 @@ pub enum Inbox {
     Pinch { phase: u8, dist: f32, x: f32, y: f32 },
     Image { key: u32, x: f32, y: f32 },
     Error(String),
+    Board(String),
+}
+
+thread_local! {
+    static NOTICES: std::cell::RefCell<Vec<String>> = Default::default();
+}
+
+pub fn notify(msg: &str) {
+    NOTICES.with_borrow_mut(|n| n.push(msg.to_string()));
+}
+
+fn take_notices() -> impl Iterator<Item = Inbox> {
+    NOTICES.with_borrow_mut(std::mem::take).into_iter().map(Inbox::Error)
 }
 
 #[cfg(target_family = "wasm")]

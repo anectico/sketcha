@@ -9,6 +9,7 @@ extern "C" {
     fn idb_keys(prefix: &str) -> js_sys::Promise;
     fn decode_image(src: &JsValue) -> js_sys::Promise;
     fn take_image(k: u32) -> JsValue;
+    fn take_board(k: u32) -> Option<String>;
     fn pick_images();
     fn inbox_take() -> Option<String>;
     fn install();
@@ -30,8 +31,8 @@ extern "C" {
     fn svg_to_png(svg: &str, w: f64, h: f64, scale: f64) -> js_sys::Promise;
 }
 
-pub async fn kv_get(key: &str) -> Option<String> {
-    JsFuture::from(idb_get(key)).await.ok()?.as_string()
+pub async fn kv_read(key: &str) -> Result<Option<String>, ()> {
+    JsFuture::from(idb_get(key)).await.map(|v| v.as_string()).map_err(|_| ())
 }
 
 pub async fn kv_set(key: &str, value: &str) -> bool {
@@ -42,9 +43,9 @@ pub async fn kv_del(key: &str) -> bool {
     JsFuture::from(idb_del(key)).await.is_ok()
 }
 
-pub async fn kv_keys(prefix: &str) -> Vec<String> {
-    let Ok(v) = JsFuture::from(idb_keys(prefix)).await else { return Vec::new() };
-    v.as_string().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+pub async fn kv_keys(prefix: &str) -> Option<Vec<String>> {
+    let v = JsFuture::from(idb_keys(prefix)).await.ok()?;
+    serde_json::from_str(&v.as_string()?).ok()
 }
 
 pub fn legacy_get(key: &str) -> Option<String> {
@@ -87,22 +88,23 @@ pub fn install_input() {
 }
 
 pub fn inbox() -> Vec<super::Inbox> {
-    let Some(s) = inbox_take() else { return Vec::new() };
-    let Ok(v) = serde_json::from_str::<Vec<serde_json::Value>>(&s) else { return Vec::new() };
+    let mut msgs: Vec<super::Inbox> = super::take_notices().collect();
+    let Some(s) = inbox_take() else { return msgs };
+    let Ok(v) = serde_json::from_str::<Vec<serde_json::Value>>(&s) else { return msgs };
     let f = |m: &serde_json::Value, k: &str| m.get(k).and_then(|x| x.as_f64()).map_or(f32::NAN, |x| x as f32);
-    v.iter()
-        .filter_map(|m| match m.get("t")?.as_str()? {
-            "pinch" => Some(super::Inbox::Pinch {
-                phase: m.get("p")?.as_u64()? as u8,
-                dist: f(m, "dist"),
-                x: f(m, "x"),
-                y: f(m, "y"),
-            }),
-            "img" => Some(super::Inbox::Image { key: m.get("k")?.as_u64()? as u32, x: f(m, "x"), y: f(m, "y") }),
-            "err" => Some(super::Inbox::Error(m.get("m")?.as_str()?.to_string())),
-            _ => None,
-        })
-        .collect()
+    msgs.extend(v.iter().filter_map(|m| match m.get("t")?.as_str()? {
+        "pinch" => Some(super::Inbox::Pinch {
+            phase: m.get("p")?.as_u64()? as u8,
+            dist: f(m, "dist"),
+            x: f(m, "x"),
+            y: f(m, "y"),
+        }),
+        "img" => Some(super::Inbox::Image { key: m.get("k")?.as_u64()? as u32, x: f(m, "x"), y: f(m, "y") }),
+        "board" => Some(super::Inbox::Board(take_board(m.get("k")?.as_u64()? as u32)?)),
+        "err" => Some(super::Inbox::Error(m.get("m")?.as_str()?.to_string())),
+        _ => None,
+    }));
+    msgs
 }
 
 pub fn pen_pressure() -> Option<f32> {

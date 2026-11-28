@@ -24,6 +24,13 @@ pub(crate) enum Accent {
     Underline,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Limits {
+    DisplayOnly,
+    Always,
+    Never,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Node {
     Sym { text: String, font: MFont, class: Class, error: bool },
@@ -31,8 +38,8 @@ pub(crate) enum Node {
     Frac { num: Box<Node>, den: Box<Node>, bar: bool },
     Sqrt { index: Option<Box<Node>>, body: Box<Node> },
     Scripts { base: Box<Node>, sup: Option<Box<Node>>, sub: Option<Box<Node>> },
-    BigOp { text: String, integral: bool },
-    Func { name: String, limits: bool },
+    BigOp { text: String, integral: bool, limits: Limits },
+    Func { name: String, limits: Limits },
     Delim { left: String, right: String, body: Box<Node> },
     Accent { kind: Accent, body: Box<Node> },
     Space(f32),
@@ -169,11 +176,16 @@ pub(crate) fn symbol(name: &str) -> Option<(&'static str, Class, MFont)> {
         "}" | "rbrace" => ("}", Close, Upright),
         "|" | "Vert" => ("‖", Ord, Symbol),
         "vert" => ("|", Ord, Upright),
+        "lvert" => ("|", Open, Upright),
+        "rvert" => ("|", Close, Upright),
+        "lVert" => ("‖", Open, Symbol),
+        "rVert" => ("‖", Close, Symbol),
         "_" => ("_", Ord, Upright),
         "%" => ("%", Ord, Upright),
         "#" => ("#", Ord, Upright),
         "$" => ("$", Ord, Upright),
         "&" => ("&", Ord, Upright),
+        "backslash" | "textbackslash" => ("\\", Ord, Upright),
         _ => return None,
     })
 }
@@ -286,6 +298,14 @@ impl Parser {
         while let Some(c) = self.peek() {
             self.i += 1;
             match c {
+                '\\' => {
+                    out.push(c);
+                    if let Some(escaped) = self.peek() {
+                        self.i += 1;
+                        out.push(if escaped.is_whitespace() { ' ' } else { escaped });
+                    }
+                    continue;
+                }
                 '{' => depth += 1,
                 '}' => {
                     depth -= 1;
@@ -312,7 +332,11 @@ impl Parser {
             }
             Some(c) => {
                 self.i += 1;
-                c.to_string()
+                match c {
+                    '<' => "⟨".to_string(),
+                    '>' => "⟩".to_string(),
+                    c => c.to_string(),
+                }
             }
             None => ".".to_string(),
         }
@@ -359,6 +383,15 @@ impl Parser {
     pub(crate) fn parse_scripts(&mut self, mut base: Node) -> Node {
         loop {
             self.skip_ws();
+            if let Some(forced) = self.peek_command().and_then(|c| match c.as_str() {
+                "limits" => Some(Limits::Always),
+                "nolimits" => Some(Limits::Never),
+                _ => None,
+            }) {
+                self.read_command();
+                base = with_limits(base, forced);
+                continue;
+            }
             match self.peek() {
                 Some('^') | Some('_') => {
                     let is_sup = self.peek() == Some('^');
@@ -368,7 +401,18 @@ impl Parser {
                         Node::Scripts { base, sup, sub } => (base, sup, sub),
                         other => (Box::new(other), None, None),
                     };
-                    if is_sup { sup = Some(Box::new(arg)) } else { sub = Some(Box::new(arg)) }
+                    if is_sup {
+                        sup = Some(Box::new(match sup.map(|s| *s) {
+                            Some(Node::Group(mut g)) => {
+                                g.push(arg);
+                                Node::Group(g)
+                            }
+                            Some(primes) => Node::Group(vec![primes, arg]),
+                            None => arg,
+                        }));
+                    } else {
+                        sub = Some(Box::new(arg));
+                    }
                     base = Node::Scripts { base: b, sup, sub };
                 }
                 Some('\'') => {
@@ -410,7 +454,14 @@ impl Parser {
     }
 
     pub(crate) fn parse_arg_inner(&mut self) -> Node {
+        if self.at_row_end() {
+            return Node::Group(vec![]);
+        }
         match self.peek() {
+            Some(c) if c.is_ascii_digit() => {
+                self.i += 1;
+                sym(&c.to_string(), Class::Ord, MFont::Upright)
+            }
             Some('{') => {
                 self.i += 1;
                 let row = self.parse_row(false);
@@ -470,10 +521,11 @@ impl Parser {
             return sym(s, class, font);
         }
         if let Some((s, integral)) = big_op(&name) {
-            return Node::BigOp { text: s.into(), integral };
+            let limits = if integral { Limits::Never } else { Limits::DisplayOnly };
+            return Node::BigOp { text: s.into(), integral, limits };
         }
         if FUNCS.contains(&name.as_str()) {
-            return Node::Func { name, limits: false };
+            return Node::Func { name, limits: Limits::Never };
         }
         if LIMIT_FUNCS.contains(&name.as_str()) {
             let name = match name.as_str() {
@@ -483,7 +535,7 @@ impl Parser {
                 "argmin" => "arg min".to_string(),
                 _ => name,
             };
-            return Node::Func { name, limits: true };
+            return Node::Func { name, limits: Limits::DisplayOnly };
         }
         match name.as_str() {
             "frac" | "dfrac" | "tfrac" | "cfrac" => {
@@ -514,13 +566,20 @@ impl Parser {
                 };
                 Node::Sqrt { index, body: Box::new(self.parse_arg()) }
             }
-            "text" | "textrm" | "mathrm" | "textup" | "mbox" => {
-                let raw = self.read_raw_group();
-                sym(&raw, Class::Ord, MFont::Upright)
+            "text" | "textrm" | "textup" | "mbox" | "mathrm" => {
+                sym(&expand_symbols(&self.read_raw_group()), Class::Ord, MFont::Upright)
             }
-            "textit" | "mathit" => sym(&self.read_raw_group(), Class::Ord, MFont::Italic),
-            "textbf" | "mathbf" | "boldsymbol" | "bm" => sym(&self.read_raw_group(), Class::Ord, MFont::Bold),
-            "operatorname" => Node::Func { name: self.read_raw_group(), limits: false },
+            "textit" | "mathit" => sym(&expand_symbols(&self.read_raw_group()), Class::Ord, MFont::Italic),
+            "textbf" | "mathbf" | "boldsymbol" | "bm" => sym(&expand_symbols(&self.read_raw_group()), Class::Ord, MFont::Bold),
+            "operatorname" => {
+                self.skip_ws();
+                let starred = self.peek() == Some('*');
+                if starred {
+                    self.i += 1;
+                }
+                let limits = if starred { Limits::DisplayOnly } else { Limits::Never };
+                Node::Func { name: expand_symbols(&self.read_raw_group()), limits }
+            }
             "mathbb" => {
                 let raw: String = self.read_raw_group().chars().map(double_struck).collect();
                 sym(&raw, Class::Ord, MFont::Symbol)
@@ -558,9 +617,28 @@ impl Parser {
             "!" => Node::Space(-3.0 / 18.0),
             " " | "enspace" => Node::Space(0.5),
             "displaystyle" | "textstyle" | "limits" | "nolimits" | "left." | "big" | "Big" | "bigg"
-            | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" => Node::Group(vec![]),
+            | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "hline" => Node::Group(vec![]),
             n if n.chars().next().is_some_and(char::is_whitespace) => Node::Space(0.5),
             _ => Node::Sym { text: format!("\\{name}"), font: MFont::Upright, class: Class::Ord, error: true },
+        }
+    }
+
+    pub(crate) fn skip_row_spacing(&mut self) {
+        let save = self.i;
+        self.skip_ws();
+        if self.peek() != Some('[') {
+            self.i = save;
+            return;
+        }
+        let body = &self.s[self.i + 1..];
+        let close = body.iter().position(|c| *c == ']');
+        let is_length = |len: usize| {
+            body[..len].iter().any(|c| c.is_ascii_digit())
+                && body[..len].iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | ' '))
+        };
+        match close.filter(|len| is_length(*len)) {
+            Some(len) => self.i += len + 2,
+            None => self.i = save,
         }
     }
 
@@ -570,6 +648,7 @@ impl Parser {
 
     pub(crate) fn parse_env(&mut self) -> Node {
         let env = self.read_raw_group();
+        let spec: Vec<char> = if env == "array" { array_columns(&self.read_raw_group()) } else { Vec::new() };
         let mut rows: Vec<Vec<Node>> = vec![vec![]];
         loop {
             let cell = self.parse_row(false);
@@ -580,6 +659,7 @@ impl Parser {
                 Some('\\') => match self.peek_command().as_deref() {
                     Some("\\" | "cr") => {
                         self.read_command();
+                        self.skip_row_spacing();
                         rows.push(vec![]);
                     }
                     Some("end") => {
@@ -593,7 +673,7 @@ impl Parser {
                 _ => break,
             }
         }
-        if rows.len() > 1 && rows.last().is_some_and(|r| r.iter().all(|c| matches!(c, Node::Group(g) if g.is_empty()))) {
+        if rows.len() > 1 && rows.last().is_some_and(|r| r.iter().all(is_blank_group)) {
             rows.pop();
         }
         let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1);
@@ -605,8 +685,9 @@ impl Parser {
             "Vmatrix" => ("‖", "‖", vec!['c'; cols]),
             "cases" => ("{", ".", vec!['l'; cols]),
             "aligned" | "align" | "align*" | "split" => {
-                (".", ".", (0..cols).map(|i| if i % 2 == 0 { 'r' } else { 'l' }).collect())
+                (".", ".", (0..cols).map(|i| if i % 2 == 0 { 'R' } else { 'l' }).collect())
             }
+            "array" if !spec.is_empty() => (".", ".", spec),
             _ => (".", ".", vec!['c'; cols]),
         };
         let m = Node::Matrix { rows, align };
@@ -616,6 +697,78 @@ impl Parser {
             Node::Delim { left: left.into(), right: right.into(), body: Box::new(m) }
         }
     }
+}
+
+pub(crate) fn is_blank_group(node: &Node) -> bool {
+    matches!(node, Node::Group(g) if g.iter().all(is_blank_group))
+}
+
+pub(crate) fn with_limits(node: Node, forced: Limits) -> Node {
+    match node {
+        Node::BigOp { text, integral, .. } => Node::BigOp { text, integral, limits: forced },
+        Node::Func { name, .. } => Node::Func { name, limits: forced },
+        Node::Scripts { base, sup, sub } => Node::Scripts { base: Box::new(with_limits(*base, forced)), sup, sub },
+        other => other,
+    }
+}
+
+pub(crate) fn array_columns(spec: &str) -> Vec<char> {
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    for c in spec.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            'l' | 'c' | 'r' if depth == 0 => out.push(c),
+            'p' | 'm' | 'b' if depth == 0 => out.push('l'),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) fn expand_symbols(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' {
+            let word_end = (i + 1..chars.len()).find(|&j| !chars[j].is_ascii_alphabetic()).unwrap_or(chars.len());
+            let end = if word_end == i + 1 { (i + 2).min(chars.len()) } else { word_end };
+            let name: String = chars[i + 1..end].iter().collect();
+            let expansion = symbol(&name).map(|(s, ..)| s).or_else(|| text_space(&name));
+            if let Some(s) = expansion.filter(|_| !name.is_empty()) {
+                out.push_str(s);
+                let is_word = word_end > i + 1;
+                i = end;
+                while is_word && chars.get(i) == Some(&' ') {
+                    i += 1;
+                }
+                continue;
+            }
+            out.extend(&chars[i..end]);
+            i = end;
+            continue;
+        }
+        match chars[i] {
+            '$' => {}
+            '~' => out.push('\u{a0}'),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+fn text_space(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "," | ":" | ">" | ";" | "thinspace" | "medspace" | "thickspace" => "\u{2009}",
+        " " | "enspace" => " ",
+        "quad" => "\u{2003}",
+        "qquad" => "\u{2003}\u{2003}",
+        "!" => "",
+        _ => return None,
+    })
 }
 
 pub(crate) fn sym(text: &str, class: Class, font: MFont) -> Node {

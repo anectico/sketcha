@@ -202,7 +202,22 @@ pub fn highlight_code_line(line: &str) -> Vec<(Range<usize>, u32)> {
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
-        if (c == b'/' && b.get(i + 1) == Some(&b'/')) || c == b'#' || (c == b'-' && b.get(i + 1) == Some(&b'-')) {
+        if let Some(end) = (c == b'#').then(|| attribute_open_end(b, i)).flatten() {
+            out.push((i..end, C_KEYWORD));
+            i = end;
+            continue;
+        } else if let Some(end) = (c == b'#').then(|| hex_colour_end(b, i)).flatten() {
+            out.push((i..end, C_NUMBER));
+            i = end;
+            continue;
+        } else if let Some(end) = (c == b'\'').then(|| lifetime_end(b, i)).flatten() {
+            out.push((i..end, C_TYPE));
+            i = end;
+            continue;
+        } else if (c == b'/' && b.get(i + 1) == Some(&b'/'))
+            || c == b'#'
+            || (c == b'-' && b.get(i + 1) == Some(&b'-') && !(i > 0 && is_ident_byte(b[i - 1])))
+        {
             out.push((i..b.len(), C_COMMENT));
             break;
         } else if c == b'"' || c == b'\'' || c == b'`' {
@@ -250,6 +265,45 @@ pub fn highlight_code_line(line: &str) -> Vec<(Range<usize>, u32)> {
     out
 }
 
+fn is_ident_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+fn attribute_open_end(b: &[u8], hash: usize) -> Option<usize> {
+    let rest = &b[hash..];
+    if rest.starts_with(b"#[") {
+        Some(hash + 2)
+    } else if rest.starts_with(b"#![") {
+        Some(hash + 3)
+    } else {
+        None
+    }
+}
+
+fn hex_colour_end(b: &[u8], hash: usize) -> Option<usize> {
+    let digits = b[hash + 1..].iter().take_while(|c| c.is_ascii_hexdigit()).count();
+    let end = hash + 1 + digits;
+    let terminated = b.get(end).is_none_or(|c| !is_ident_byte(*c));
+    let before = b[..hash].iter().rev().find(|c| !c.is_ascii_whitespace());
+    let in_value = matches!(before, Some(b':' | b'(' | b',' | b'=' | b'['));
+    (matches!(digits, 3 | 4 | 6 | 8) && terminated && in_value).then_some(end)
+}
+
+fn lifetime_end(b: &[u8], quote: usize) -> Option<usize> {
+    let start = quote + 1;
+    if !b.get(start).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') {
+        return None;
+    }
+    let end = start + b[start..].iter().take_while(|c| is_ident_byte(**c)).count();
+    if b.get(end) == Some(&b'\'') {
+        return None;
+    }
+    let before = b[..quote].iter().rev().find(|c| !c.is_ascii_whitespace()).copied();
+    let unterminated = !b[end..].contains(&b'\'');
+    let in_type = matches!(before, Some(b'&' | b'<')) || b.get(end) == Some(&b'>');
+    (unterminated || in_type || &b[start..end] == b"static").then_some(end)
+}
+
 pub fn parse_table(s: &str) -> Option<(Vec<Vec<String>>, bool)> {
     let lines: Vec<&str> = s.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
     if lines.is_empty() {
@@ -285,5 +339,6 @@ pub fn parse_table(s: &str) -> Option<(Vec<Vec<String>>, bool)> {
         let t = t.strip_suffix('|').unwrap_or(t);
         rows.push(t.split('|').map(|c| c.trim().to_string()).collect::<Vec<_>>());
     }
-    (rows.iter().any(|r| r.len() >= 2) || header).then_some((rows, header))
+    let piped = lines.iter().all(|l| l.trim_start().starts_with('|'));
+    ((piped && rows.iter().any(|r| r.len() >= 2)) || header).then_some((rows, header))
 }

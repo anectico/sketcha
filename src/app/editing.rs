@@ -1,5 +1,31 @@
 use super::*;
 
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn word_start_before(t: &RichText, at: usize) -> usize {
+    let mut i = at.min(t.len());
+    while i > 0 && !is_word_char(t.chars[i - 1]) {
+        i -= 1;
+    }
+    while i > 0 && is_word_char(t.chars[i - 1]) {
+        i -= 1;
+    }
+    i
+}
+
+fn word_end_after(t: &RichText, at: usize) -> usize {
+    let mut i = at.min(t.len());
+    while i < t.len() && !is_word_char(t.chars[i]) {
+        i += 1;
+    }
+    while i < t.len() && is_word_char(t.chars[i]) {
+        i += 1;
+    }
+    i
+}
+
 impl Whiteboard {
     pub fn edit_text(&self) -> Option<&RichText> {
         let ed = self.editing.as_ref()?;
@@ -33,7 +59,7 @@ impl Whiteboard {
         if let Target::Text(id) | Target::Cell(id, ..) = target {
             self.selected = vec![id];
         }
-        self.editing = Some(Editing { target, caret: 0, anchor: 0, is_new, typing: None, buffer, snapshot });
+        self.editing = Some(Editing { target, caret: 0, anchor: 0, is_new, typing: None, buffer, snapshot, composition: None });
         let n = self.edit_text().map_or(0, |t| t.len());
         let ed = self.editing.as_mut().unwrap();
         ed.caret = n;
@@ -62,6 +88,7 @@ impl Whiteboard {
                     if !ed.is_new {
                         self.push_undo(ed.snapshot.unwrap());
                     }
+                    self.update_bindings();
                     return;
                 }
                 if shape == Shape::Text && content.contains('|') {
@@ -101,7 +128,9 @@ impl Whiteboard {
             .iter()
             .find(|e| e.id == id)
             .zip(self.get(id))
-            .is_some_and(|(before, now)| before.shape == now.shape && before.text == now.text && before.table == now.table);
+            .is_some_and(|(before, now)| {
+                before.shape == now.shape && before.text == now.text && before.table == now.table && before.style == now.style
+            });
         if !unchanged {
             self.push_undo(snap);
         }
@@ -128,7 +157,7 @@ impl Whiteboard {
             if caret == 0 {
                 return;
             }
-            let start = if word { t.word_at(caret - 1).start.min(caret - 1) } else { caret - 1 };
+            let start = if word { word_start_before(t, caret) } else { caret - 1 };
             sel = start..caret;
         }
         t.delete(sel.clone());
@@ -167,14 +196,16 @@ impl Whiteboard {
         match key {
             "left" if !extend && !sel.is_empty() => c = sel.start,
             "right" if !extend && !sel.is_empty() => c = sel.end,
-            "left" if word => c = t.word_at(c.saturating_sub(1)).start.min(c.saturating_sub(1)),
-            "right" if word => c = t.word_at(c + 1).end.max((c + 1).min(t.len())),
+            "left" if word => c = word_start_before(&t, c),
+            "right" if word => c = word_end_after(&t, c),
             "left" => c = c.saturating_sub(1),
             "right" => c = (c + 1).min(t.len()),
             "up" => c = if line == 0 { 0 } else { t.index_at(line - 1, col) },
             "down" => c = if line + 1 >= t.lines().len() { t.len() } else { t.index_at(line + 1, col) },
             "home" => c = t.index_at(line, 0),
             "end" => c = t.index_at(line, usize::MAX),
+            "top" => c = 0,
+            "bottom" => c = t.len(),
             _ => {}
         }
         ed.caret = c;
@@ -201,7 +232,7 @@ impl Whiteboard {
             t.add_row(rows as usize, fs);
         }
         let rows = t.rows.len() as isize;
-        let idx = idx.clamp(0, rows * cols - 1);
+        let idx = if idx >= rows * cols { r as isize * cols + c as isize } else { idx.max(0) };
         let (nr, nc) = ((idx / cols) as usize, (idx % cols) as usize);
         self.start_editing(Target::Cell(id, nr, nc), false);
         let ed = self.editing.as_mut().unwrap();
@@ -304,11 +335,49 @@ impl Whiteboard {
         id
     }
 
-    pub(crate) fn paste_text(&mut self, text: &str) {
-        let at = self.view().to_world(self.cursor);
+    fn live_composition(&self) -> Option<(usize, usize)> {
+        let ed = self.editing.as_ref()?;
+        let (start, end) = ed.composition?;
+        let len = self.edit_text()?.len();
+        (ed.caret == end && ed.anchor == end && start <= end && end <= len).then_some((start, end))
+    }
+
+    fn select_input_range(&mut self, range: Option<Range<usize>>) {
+        let marked = self.live_composition();
+        if let Some(ed) = self.editing.as_mut() {
+            ed.composition = None;
+        }
+        let Some(t) = self.edit_text() else { return };
+        let chars = range.map(|r| (t.utf16_to_char(r.start), t.utf16_to_char(r.end))).or(marked);
+        if let (Some((a, b)), Some(ed)) = (chars, self.editing.as_mut()) {
+            (ed.anchor, ed.caret) = (a, b);
+        }
+    }
+
+    pub(crate) fn paste_into_editor(&mut self, text: &str) {
+        let Some(ed) = &self.editing else { return };
         if text == CLIP_MARKER {
-            let offset = self.clipboard.first().map_or(v2(24., 24.), |e| at - e.bounds().min);
-            self.duplicate(self.clipboard.clone(), offset);
+            return;
+        }
+        let is_name = matches!(ed.target, Target::BoardName(_) | Target::LayerName(_))
+            || matches!(ed.target, Target::Text(id) if self.get(id).is_some_and(|e| e.shape == Shape::Frame));
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.insert_text(if is_name { text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("") } else { &text });
+    }
+
+    pub(crate) fn paste_text(&mut self, text: &str) {
+        if text != CLIP_MARKER && !self.active_layer_editable() {
+            return;
+        }
+        let at = self.view().to_world(self.cursor);
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text = normalized.as_str();
+        if text == CLIP_MARKER {
+            let origin = self.clipboard.iter().map(|e| e.bounds()).reduce(|a, c| a.union(&c));
+            let offset = origin.map_or(v2(24., 24.), |b| at - b.min);
+            let from_this_board =
+                self.clipboard.iter().all(|e| self.get(e.id).is_some_and(|c| c.layer == e.layer && c.points == e.points));
+            self.duplicate(self.clipboard.clone(), offset, from_this_board);
         } else if let Some(src) = crate::math::strip_math_delims(text) {
             self.start_block(at, Shape::Math);
             self.insert_text(src);
@@ -355,10 +424,16 @@ impl EntityInputHandler for Whiteboard {
     }
 
     fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        None
+        let (start, end) = self.live_composition()?;
+        let t = self.edit_text()?;
+        Some(t.char_to_utf16(start)..t.char_to_utf16(end))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        if let Some(ed) = self.editing.as_mut() {
+            ed.composition = None;
+        }
+    }
 
     fn replace_text_in_range(
         &mut self,
@@ -370,12 +445,7 @@ impl EntityInputHandler for Whiteboard {
         if self.editing.is_none() || text == "\n" || text == "\r" {
             return;
         }
-        if let Some(r) = range {
-            let t = self.edit_text().unwrap();
-            let (a, b) = (t.utf16_to_char(r.start), t.utf16_to_char(r.end));
-            let ed = self.editing.as_mut().unwrap();
-            (ed.anchor, ed.caret) = (a, b);
-        }
+        self.select_input_range(range);
         self.insert_text(text);
         cx.notify();
     }
@@ -385,23 +455,35 @@ impl EntityInputHandler for Whiteboard {
         range: Option<Range<usize>>,
         new_text: &str,
         _new_selected_range: Option<Range<usize>>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace_text_in_range(range, new_text, window, cx);
+        if self.editing.is_none() {
+            return;
+        }
+        self.select_input_range(range);
+        self.insert_text(new_text);
+        if let Some(ed) = self.editing.as_mut() {
+            let end = ed.caret;
+            let start = end.saturating_sub(new_text.chars().count());
+            ed.composition = (end > start).then_some((start, end));
+        }
+        cx.notify();
     }
 
     fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
         if self.preview.is_some() || self.present.is_some() {
             return;
         }
+        if self.editing.is_none() && !matches!(self.drag, Drag::Panning { .. }) {
+            self.cancel_drag();
+        }
         if self.editing.is_none() && self.paste_images(&item, cx) {
             return;
         }
         let Some(text) = item.text() else { return };
         if self.editing.is_some() {
-            let is_name = matches!(self.editing.as_ref().unwrap().target, Target::BoardName(_) | Target::LayerName(_));
-            self.insert_text(if is_name { text.lines().next().unwrap_or("") } else { &text });
+            self.paste_into_editor(&text);
         } else {
             self.paste_text(&text);
         }

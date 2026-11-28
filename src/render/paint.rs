@@ -2,10 +2,10 @@ use crate::app::{ACCENT, View};
 use crate::math::{MFont, MathLayout};
 use crate::render::rough::{Drawable, Seg};
 use crate::model::scene::{Element, FillStyle, Paper, Rect, Shape, Tool, V2, v2};
-use crate::model::text::CODE_BG;
+use crate::model::text::{CODE_BG, RichText};
 use crate::render::theme;
 use gpui::{
-    App, BorderStyle, Bounds, Corners, FillOptions, FillRule, Font, FontStyle, FontWeight, Hsla, LineCap,
+    App, BorderStyle, Bounds, ContentMask, Corners, FillOptions, FillRule, Font, FontStyle, FontWeight, Hsla, LineCap,
     LineJoin, PathBuilder, PathStyle, Pixels, Point, RenderImage, SharedString, StrokeOptions, TextAlign,
     TextRun, Window, canvas, font, point, prelude::*, px, quad, rgb, size,
 };
@@ -207,11 +207,11 @@ fn paint_item(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) 
             None => {
                 window.paint_quad(quad(b, px(4.), ink(0xf1f3f5, a), px(1.), ink(0xced4da, a), BorderStyle::Solid));
                 let c = b.center();
-                let r = (f32::from(b.size.width).min(f32::from(b.size.height)) * 0.15).clamp(4.0, 28.0);
+                let r = (f32::from(b.size.width).min(f32::from(b.size.height)) * 0.15).min(28.0);
                 window.paint_quad(gpui::fill(
                     Bounds { origin: point(c.x - px(r), c.y - px(r)), size: size(px(r * 2.0), px(r * 2.0)) },
                     ink(0xdee2e6, a),
-                ));
+                ).corner_radii(px(r)));
             }
         }
     }
@@ -221,7 +221,36 @@ fn paint_item(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) 
 }
 
 pub fn paint_thumbnail(els: &[Element], b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    let Some(bb) = els.iter().map(|e| e.bounds().inflate(e.style.width)).reduce(|a, c| a.union(&c)) else { return };
+    window.with_content_mask(Some(ContentMask { bounds: b }), |window| paint_thumbnail_clipped(els, b, window, cx));
+}
+
+fn thumbnail_line_runs(t: &RichText, line: std::ops::Range<usize>, base: u32, bold_all: bool, alpha: f32) -> Vec<TextRun> {
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut last = None;
+    for i in line {
+        let m = t.marks[i];
+        let bold = bold_all || m.bold;
+        let style = (m.color, m.highlight, bold);
+        let len = t.chars[i].len_utf8();
+        match runs.last_mut() {
+            Some(run) if last == Some(style) => run.len += len,
+            _ => {
+                let mut f = font(crate::app::HAND_FONT);
+                if bold {
+                    f.weight = FontWeight::BOLD;
+                }
+                let mut run = text_run(len, f, ink(m.color.unwrap_or(base), alpha));
+                run.background_color = m.highlight.map(|c| ink(c, alpha));
+                runs.push(run);
+                last = Some(style);
+            }
+        }
+    }
+    runs
+}
+
+fn paint_thumbnail_clipped(els: &[Element], b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let Some(bb) = els.iter().map(crate::render::rough::ink_bounds).reduce(|a, c| a.union(&c)) else { return };
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let sz = bb.size();
     let zoom = (w / sz.x.max(1.0)).min(h / sz.y.max(1.0)).min(1.5);
@@ -241,26 +270,54 @@ pub fn paint_thumbnail(els: &[Element], b: Bounds<Pixels>, window: &mut Window, 
             no_stroke: false,
         };
         paint_item(&item, &view, window, cx);
-        if matches!(el.shape, Shape::Text | Shape::Code) {
-            let fs = el.style.font_size * zoom;
-            if fs < 3.0 {
-                continue;
-            }
-            let (family, base, o) = if el.shape == Shape::Code {
-                (crate::app::MONO_FONT, crate::model::text::CODE_FG, el.points[0] + v2(crate::model::scene::CODE_PAD, crate::model::scene::CODE_PAD))
-            } else {
-                (crate::app::HAND_FONT, theme::canvas(el.style.stroke), el.points[0])
-            };
-            for (i, line) in el.text.to_string().split('\n').enumerate() {
-                if line.is_empty() {
-                    continue;
-                }
-                let run = text_run(line.len(), font(family), color(base));
-                let shaped = window.text_system().shape_line(SharedString::from(line.to_string()), px(fs), &[run], None);
-                let p = view.to_screen(o + v2(0., i as f32 * el.style.font_size * crate::model::scene::TEXT_LINE_HEIGHT));
-                let _ = shaped.paint(point(px(p.x), px(p.y)), px(fs * crate::model::scene::TEXT_LINE_HEIGHT), TextAlign::Left, None, window, cx);
-            }
+        if el.style.font_size * zoom < 3.0 {
+            continue;
         }
+        let (fs, alpha) = (el.style.font_size, el.style.opacity);
+        match el.shape {
+            Shape::Text => paint_thumbnail_text(&el.text, el.points[0], ThumbText::Hand(el.style.stroke, false), fs, alpha, &view, window, cx),
+            Shape::Code => {
+                let o = el.points[0] + v2(crate::model::scene::CODE_PAD, crate::model::scene::CODE_PAD);
+                paint_thumbnail_text(&el.text, o, ThumbText::Code, fs, alpha, &view, window, cx);
+            }
+            Shape::Table => {
+                let Some(t) = el.table.as_ref() else { continue };
+                for (r, row) in t.cells.iter().enumerate() {
+                    for (c, cell) in row.iter().enumerate() {
+                        let o = el.points[0] + t.cell_origin(r, c) + v2(crate::model::scene::CELL_PAD_X, crate::model::scene::CELL_PAD_Y);
+                        let style = ThumbText::Hand(el.style.stroke, t.header && r == 0);
+                        paint_thumbnail_text(cell, o, style, fs, alpha, &view, window, cx);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ThumbText {
+    Hand(u32, bool),
+    Code,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_thumbnail_text(t: &RichText, o: V2, style: ThumbText, fs: f32, alpha: f32, view: &View, window: &mut Window, cx: &mut App) {
+    let line_h = fs * crate::model::scene::TEXT_LINE_HEIGHT;
+    for (i, line) in t.lines().into_iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let text = t.slice(line.clone());
+        let runs = match style {
+            ThumbText::Code => vec![text_run(text.len(), font(crate::app::MONO_FONT), color_a(crate::model::text::CODE_FG, alpha))],
+            ThumbText::Hand(base, bold) => thumbnail_line_runs(t, line, base, bold, alpha),
+        };
+        let shaped = window.text_system().shape_line(SharedString::from(text), px(fs * view.zoom), &runs, None);
+        let p = view.to_screen(o + v2(0., i as f32 * line_h));
+        let (at, h) = (point(px(p.x), px(p.y)), px(line_h * view.zoom));
+        let _ = shaped.paint_background(at, h, TextAlign::Left, None, window, cx);
+        let _ = shaped.paint(at, h, TextAlign::Left, None, window, cx);
     }
 }
 

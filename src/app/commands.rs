@@ -29,11 +29,24 @@ impl Whiteboard {
     pub fn apply_style(&mut self, f: impl Fn(&mut Style)) {
         f(&mut self.style);
         let sel = self.selected.clone();
-        if !sel.is_empty() {
+        let changes_any = self.doc().elements.iter().filter(|e| sel.contains(&e.id)).any(|e| {
+            let mut s = e.style;
+            f(&mut s);
+            s != e.style
+        });
+        if !changes_any {
+            return;
+        }
+        let in_element_edit = matches!(self.editing.as_ref().map(|e| e.target), Some(Target::Text(_) | Target::Cell(..)));
+        if !in_element_edit {
             self.begin();
-            for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
-                f(&mut el.style);
-            }
+        }
+        for el in self.doc_mut().elements.iter_mut().filter(|e| sel.contains(&e.id)) {
+            f(&mut el.style);
+        }
+        if in_element_edit {
+            self.dirty = true;
+        } else {
             self.commit();
         }
     }
@@ -56,7 +69,8 @@ impl Whiteboard {
             return;
         }
         let sel = self.selected.clone();
-        if sel.is_empty() {
+        let has_text = self.doc().elements.iter().any(|e| sel.contains(&e.id) && (e.text.len() > 0 || e.table.is_some()));
+        if !has_text {
             return;
         }
         self.begin();
@@ -70,6 +84,15 @@ impl Whiteboard {
                 }
             }
         }
+        let unchanged = self.pending.as_ref().is_some_and(|snap| {
+            snap.elements.iter().filter(|e| sel.contains(&e.id)).all(|before| {
+                self.get(before.id).is_some_and(|now| now.text == before.text && now.table == before.table)
+            })
+        });
+        if unchanged {
+            self.pending = None;
+            return;
+        }
         self.commit();
     }
 
@@ -80,7 +103,10 @@ impl Whiteboard {
         }
         let t = self.edit_text()?;
         let sel = ed.sel();
-        Some(if sel.is_empty() { t.mark_at(ed.caret) } else { t.marks[sel.start] })
+        Some(match t.marks.get(sel.start) {
+            Some(m) if !sel.is_empty() => *m,
+            _ => t.mark_at(ed.caret),
+        })
     }
 
     pub fn delete_selected(&mut self) {
@@ -93,9 +119,11 @@ impl Whiteboard {
         self.commit();
     }
 
-    pub fn duplicate(&mut self, source: Vec<Element>, offset: V2) {
-        if source.is_empty() {
-            return;
+    pub fn duplicate(&mut self, source: Vec<Element>, offset: V2, keep_layers: bool) -> bool {
+        let usable = |doc: &Doc, layer: u32| doc.layer(layer).is_some_and(|l| l.visible && !l.locked);
+        let needs_active = !keep_layers || source.iter().any(|el| !usable(self.doc(), el.layer));
+        if source.is_empty() || (needs_active && !self.active_layer_editable()) {
+            return false;
         }
         self.begin();
         self.selected.clear();
@@ -111,7 +139,9 @@ impl Whiteboard {
                     d.next_id - 1
                 })
             });
+            let layer = if keep_layers && usable(self.doc(), el.layer) { el.layer } else { self.doc().active_layer };
             let new = self.get_mut(id).unwrap();
+            new.layer = layer;
             new.text = el.text.clone();
             new.table = el.table.clone();
             new.file = el.file.clone();
@@ -129,6 +159,7 @@ impl Whiteboard {
             new.end_bind = eb;
         }
         self.commit();
+        true
     }
 
     pub fn selected_elements(&self) -> Vec<Element> {
@@ -139,11 +170,17 @@ impl Whiteboard {
         if self.selected.is_empty() {
             return;
         }
-        self.begin();
         let sel = self.selected.clone();
+        let ids = |els: &[Element]| els.iter().map(|e| e.id).collect::<Vec<u64>>();
+        let before = ids(&self.doc().elements);
+        self.begin();
         let (s, rest): (Vec<Element>, Vec<Element>) =
             self.doc_mut().elements.drain(..).partition(|e| sel.contains(&e.id));
         self.doc_mut().elements = if to_front { [rest, s].concat() } else { [s, rest].concat() };
+        if ids(&self.doc().elements) == before {
+            self.pending = None;
+            return;
+        }
         self.commit();
     }
 
@@ -151,6 +188,8 @@ impl Whiteboard {
         if self.doc().elements.is_empty() || self.preview.is_some() {
             return;
         }
+        self.finish_editing();
+        self.cancel_drag();
         self.record_version(self.active, Some("Before clear".into()), cx);
         self.begin();
         self.doc_mut().elements.clear();

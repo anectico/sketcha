@@ -17,9 +17,12 @@ impl Whiteboard {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if this.preview.is_some() {
+                        return;
+                    }
                     this.set_tool(tool);
                     window.focus(&this.focus, cx);
-                    cx.stop_propagation();
                     cx.notify();
                 }),
             )
@@ -67,6 +70,9 @@ impl Whiteboard {
             Some(Target::Text(id)) if self.get(id).is_some_and(|e| e.shape == Shape::Math) => {
                 return "Type LaTeX: \\frac{a}{b} · x^2 · x_i · \\sqrt{x} · \\sum_{i=1}^{n} · \\alpha · \\begin{pmatrix}…\\end{pmatrix} · Esc to finish";
             }
+            Some(Target::Text(id)) if self.get(id).is_some_and(|e| e.shape == Shape::Code) => {
+                return "Tab indents · Enter keeps the indent · ⌘B bold · ⌘Enter or Esc to finish";
+            }
             Some(Target::Text(_)) => {
                 return "Select text, then pick a color, highlight or ⌘B · ⌘⇧H highlight · Esc or click outside to finish";
             }
@@ -86,7 +92,7 @@ impl Whiteboard {
             Tool::Math => "Click to add a formula · type LaTeX and see it typeset live · paste $$…$$ to create one",
             Tool::Table => "Click to place a table · type in cells, Tab to move",
             Tool::Image => "Pick images · or paste / drag & drop them onto the board",
-            Tool::Frame => "Drag to draw a frame — frames group content and become slides in ▶ Present",
+            Tool::Frame => "Drag to draw a frame — frames group content and become slides in Present",
             Tool::Eraser => {
                 if self.eraser_partial {
                     "Partial eraser: rubs out just the part of a freehand stroke you touch"
@@ -166,6 +172,7 @@ impl Whiteboard {
         }
 
         let media_only = !shapes.is_empty() && !editing_text && shapes.iter().all(|s| matches!(s, Shape::Image | Shape::Frame));
+        let code_only = !shapes.is_empty() && shapes.iter().all(|s| *s == Shape::Code);
         let mut stroke_row = div().flex().flex_wrap().gap(px(4.));
         let active_color = if editing_text && !editing_math { mark.and_then(|m| m.color).unwrap_or(st.stroke) } else { st.stroke };
         for c in STROKE_COLORS {
@@ -180,13 +187,13 @@ impl Whiteboard {
                 }),
             ));
         }
-        if !media_only {
+        if !media_only && !code_only {
             panel = panel.child(section(if only_text { "Text color" } else { "Stroke" }).child(stroke_row));
         }
 
         if text_ctx {
             let mut hl_row = div().flex().gap(px(4.));
-            for c in HIGHLIGHTS {
+            for c in HIGHLIGHTS.into_iter().filter(|_| !code_only) {
                 let active = mark.map_or(c.is_none(), |m| m.highlight == c);
                 hl_row = hl_row.child(swatch(format!("hl-{c:?}"), c, active).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -206,7 +213,7 @@ impl Whiteboard {
                         cx.notify();
                     })),
             );
-            panel = panel.child(section("Highlight · Bold").child(hl_row));
+            panel = panel.child(section(if code_only { "Bold" } else { "Highlight · Bold" }).child(hl_row));
 
             let mut f_row = div().flex().gap(px(4.));
             for (label, fsz) in FONT_SIZES {
@@ -431,7 +438,7 @@ impl Whiteboard {
                             cx.notify();
                         })))
                         .child(act("act-dup", "Duplicate").on_click(cx.listener(|this, _, _, cx| {
-                            this.duplicate(this.selected_elements(), v2(12., 12.));
+                            this.duplicate(this.selected_elements(), v2(12., 12.), true);
                             cx.notify();
                         })))
                         .child(act("act-del", "Delete").on_click(cx.listener(|this, _, _, cx| {

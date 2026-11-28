@@ -27,19 +27,41 @@ impl Whiteboard {
         let uid = d.uid.clone();
         self.edited.remove(&uid);
         self.last_version.insert(uid.clone(), now);
+        self.store_version(uid, v, cx);
+    }
+
+    fn store_version(&mut self, uid: String, v: Version, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let mut h = storage::load_history(&uid).await;
-            h.push(v);
-            storage::thin_history(&mut h, now);
-            storage::save_history(&uid, &h).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.history_uid == uid {
-                    this.history = h;
-                    cx.notify();
-                }
+            let Some(h) = storage::append_history(&uid, v).await else { return };
+            let board_alive = this.update(cx, |this, cx| {
+                this.set_history(&uid, h);
+                cx.notify();
+                this.boards.iter().any(|b| b.uid == uid)
             });
+            if matches!(board_alive, Ok(false)) {
+                storage::delete_history(&uid).await;
+            }
         })
         .detach();
+    }
+
+    fn set_history(&mut self, uid: &str, mut h: Vec<Version>) {
+        if self.history_uid != uid {
+            return;
+        }
+        if let Some(p) = &mut self.preview
+            && let Some(shown) = self.history.get(p.index)
+        {
+            p.index = match h.iter().position(|v| v.at == shown.at) {
+                Some(i) => i,
+                None => {
+                    let i = h.partition_point(|v| v.at < shown.at);
+                    h.insert(i, shown.clone());
+                    i
+                }
+            };
+        }
+        self.history = h;
     }
 
     pub fn open_history(&mut self, cx: &mut Context<Self>) {
@@ -55,7 +77,9 @@ impl Whiteboard {
             let h = storage::load_history(&uid).await;
             let _ = this.update(cx, |this, cx| {
                 if this.history_uid == uid {
-                    this.history = h;
+                    if this.history.is_empty() {
+                        this.set_history(&uid, h);
+                    }
                     this.history_loading = false;
                     cx.notify();
                 }
@@ -68,7 +92,7 @@ impl Whiteboard {
         let Some(v) = self.history.get(index).cloned() else { return };
         self.finish_editing();
         self.selected.clear();
-        self.drag = Drag::None;
+        self.cancel_drag();
         let stash = match self.preview.take() {
             Some(p) => p.stash,
             None => {
@@ -84,6 +108,7 @@ impl Whiteboard {
             d.active_layer = d.layers[0].id;
         }
         self.preview = Some(Preview { index, stash });
+        self.invalidate_math();
     }
 
     pub fn end_preview(&mut self) {
@@ -93,6 +118,7 @@ impl Whiteboard {
             if d.layer(d.active_layer).is_none() {
                 d.active_layer = d.layers[0].id;
             }
+            self.invalidate_math();
         }
     }
 
@@ -108,19 +134,10 @@ impl Whiteboard {
             layers: p.stash.1.clone(),
             paper: p.stash.2,
         };
-        cx.spawn(async move |this, cx| {
-            let mut h = storage::load_history(&uid).await;
-            h.push(before);
-            storage::thin_history(&mut h, now);
-            storage::save_history(&uid, &h).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.history_uid == uid {
-                    this.history = h;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.store_version(uid, before, cx);
+        let d = self.doc_mut();
+        let max = d.elements.iter().flat_map(|e| std::iter::once(e.id).chain(e.group)).max().unwrap_or(0);
+        d.next_id = d.next_id.max(max + 1);
         self.push_undo(Snapshot { elements: p.stash.0, layers: p.stash.1 });
         self.update_bindings();
         self.show_toast(format!("Restored the version from {}", web::format_time(at)), cx);

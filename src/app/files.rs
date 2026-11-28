@@ -2,16 +2,62 @@ use super::*;
 
 impl Whiteboard {
     pub fn save_board_file(&mut self, cx: &mut Context<Self>) {
+        self.end_preview();
         self.finish_editing();
-        let name = format!("{}.board.json", web::file_stem(&self.doc().name));
-        web::download(&name, "application/json", &storage::board_to_file(self.doc(), &self.files));
-        self.show_toast(format!("Saved {name}"), cx);
+        let uid = self.doc().uid.clone();
+        let used = storage::files_used(&self.doc().elements);
+        self.with_stored_files(used, cx, move |this, files, cx| {
+            let Some(doc) = this.boards.iter().find(|b| b.uid == uid) else { return };
+            let name = format!("{}.board.json", web::file_stem(&doc.name));
+            web::download(&name, "application/json", &storage::board_to_file(doc, &files));
+            this.show_toast(format!("Saved {name}"), cx);
+        });
     }
 
     pub fn backup_all(&mut self, cx: &mut Context<Self>) {
+        self.end_preview();
         self.finish_editing();
-        web::download("ex-concept-backup.json", "application/json", &storage::boards_to_file(&self.boards, &self.files));
-        self.show_toast(format!("Backed up {} boards", self.boards.len()), cx);
+        let used = storage::files_used(self.boards.iter().flat_map(|b| &b.elements));
+        self.with_stored_files(used, cx, |this, files, cx| {
+            web::download("ex-concept-backup.json", "application/json", &storage::boards_to_file(&this.boards, &files));
+            this.show_toast(format!("Backed up {} boards", this.boards.len()), cx);
+        });
+    }
+
+    fn with_stored_files(
+        &mut self,
+        used: HashSet<String>,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Files, &mut Context<Self>) + 'static,
+    ) {
+        let mut files = Files::new();
+        let mut unloaded = Vec::new();
+        for id in used {
+            match self.files.get(&id) {
+                Some(url) => {
+                    files.insert(id, url.clone());
+                }
+                None => unloaded.push(id),
+            }
+        }
+        cx.spawn(async move |this, cx| {
+            let mut missing = 0;
+            for id in unloaded {
+                match storage::load_file(&id).await {
+                    Some(url) => {
+                        files.insert(id, url);
+                    }
+                    None => missing += 1,
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                then(this, files, cx);
+                if missing > 0 {
+                    this.show_toast(format!("{missing} image(s) couldn't be read and were left out"), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn open_board_file(&mut self, cx: &mut Context<Self>) {
@@ -22,40 +68,51 @@ impl Whiteboard {
         let picked = web::pick_file(".json,application/json");
         cx.spawn(async move |this, cx| {
             let Some(text) = picked.await else { return };
-            let _ = this.update(cx, |this, cx| match storage::boards_from_file(&text) {
-                Ok((docs, files)) => {
-                    for (id, url) in files {
-                        if !this.files.contains_key(&id) {
-                            let (k, u) = (id.clone(), url.clone());
-                            cx.spawn(async move |this, cx| {
-                                if !storage::save_file_if_new(&k, &u).await {
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.files.remove(&k);
-                                        this.images.remove(&k);
-                                        cx.notify();
-                                    });
-                                }
-                            })
-                            .detach();
-                            if matches!(this.images.get(&id), Some(ImgState::Missing)) {
-                                this.images.remove(&id);
-                            }
-                            this.files.insert(id, url);
-                        }
-                    }
-                    this.leave_board();
-                    let n = docs.len();
-                    let first = docs[0].name.clone();
-                    this.boards.extend(docs);
-                    this.active = this.boards.len() - n;
-                    this.save();
-                    let msg = if n == 1 { format!("Opened “{first}”") } else { format!("Opened {n} boards") };
-                    this.show_toast(msg, cx);
-                }
-                Err(e) => this.show_toast(format!("Couldn't open file: {e}"), cx),
-            });
+            let _ = this.update(cx, |this, cx| this.import_board_text(&text, cx));
         })
         .detach();
+    }
+
+    pub(crate) fn import_board_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.loaded {
+            self.show_toast("Your boards are still loading — open the file again in a moment", cx);
+            return;
+        }
+        match storage::boards_from_file(text) {
+            Ok((docs, files)) => {
+                for (id, url) in files {
+                    if !self.files.contains_key(&id) {
+                        let (k, u) = (id.clone(), url.clone());
+                        cx.spawn(async move |this, cx| {
+                            let stored = storage::save_file_if_new(&k, &u).await;
+                            let _ = this.update(cx, |this, cx| match stored {
+                                storage::Stored::Saved => {}
+                                storage::Stored::Conflict => {
+                                    this.files.remove(&k);
+                                    this.images.remove(&k);
+                                    cx.notify();
+                                }
+                                storage::Stored::Failed => this.show_toast("Couldn't store an image — use Backup all", cx),
+                            });
+                        })
+                        .detach();
+                        if matches!(self.images.get(&id), Some(ImgState::Missing)) {
+                            self.images.remove(&id);
+                        }
+                        self.files.insert(id, url);
+                    }
+                }
+                self.leave_board();
+                let n = docs.len();
+                let first = docs[0].name.clone();
+                self.boards.extend(docs);
+                self.active = self.boards.len() - n;
+                self.save();
+                let msg = if n == 1 { format!("Opened “{first}”") } else { format!("Opened {n} boards") };
+                self.show_toast(msg, cx);
+            }
+            Err(e) => self.show_toast(format!("Couldn't open file: {e}"), cx),
+        }
     }
 
     pub fn export_image(&mut self, png: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -81,6 +138,7 @@ impl Whiteboard {
                     web::download_bin(&format!("{stem}.png"), "image/png", &b);
                     this.show_toast(format!("Exported {what} as PNG"), cx);
                 }
+                None if cfg!(target_family = "wasm") => this.show_toast("PNG export failed — the board may be too large, try SVG", cx),
                 None => this.show_toast("PNG export works in the browser build — use SVG here", cx),
             });
         })
