@@ -2,7 +2,7 @@ use crate::app::{ACCENT, View};
 use crate::math::{MFont, MathLayout};
 use crate::render::rough::{Drawable, Seg};
 use crate::model::scene::{Element, FillStyle, Paper, Rect, Shape, Tool, V2, v2};
-use crate::model::text::{CODE_BG, RichText};
+use crate::model::text::{CODE_BG, CODE_FG, RichText, highlight_code_line};
 use crate::render::theme;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, FillOptions, FillRule, Font, FontStyle, FontWeight, Hsla, LineCap,
@@ -76,7 +76,47 @@ pub struct PaintItem {
     pub code_box: Option<Rect>,
     pub math: Option<MathPaint>,
     pub image: Option<ImagePaint>,
+    pub texts: Vec<TextPaint>,
     pub no_stroke: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum TextKind {
+    Hand(u32, bool),
+    Code,
+}
+
+pub struct TextPaint {
+    pub text: RichText,
+    pub origin: V2,
+    pub kind: TextKind,
+    pub font_size: f32,
+}
+
+pub fn element_texts(el: &Element) -> Vec<TextPaint> {
+    let block = |text: &RichText, origin: V2, kind: TextKind| TextPaint { text: text.clone(), origin, kind, font_size: el.style.font_size };
+    match el.shape {
+        Shape::Text => vec![block(&el.text, el.points[0], TextKind::Hand(el.style.stroke, false))],
+        Shape::Code => {
+            let pad = crate::model::scene::CODE_PAD;
+            vec![block(&el.text, el.points[0] + v2(pad, pad), TextKind::Code)]
+        }
+        Shape::Table => {
+            let Some(t) = el.table.as_ref() else { return Vec::new() };
+            let pad = v2(crate::model::scene::CELL_PAD_X, crate::model::scene::CELL_PAD_Y);
+            let mut out = Vec::new();
+            for (r, row) in t.cells.iter().enumerate() {
+                for (c, cell) in row.iter().enumerate() {
+                    if cell.len() > 0 {
+                        let kind = TextKind::Hand(el.style.stroke, t.header && r == 0);
+                        out.push(block(cell, el.points[0] + t.cell_origin(r, c) + pad, kind));
+                    }
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
 }
 
 pub struct Frame {
@@ -218,13 +258,16 @@ fn paint_item(item: &PaintItem, view: &View, window: &mut Window, cx: &mut App) 
     if let Some(m) = &item.math {
         paint_math(m, a, view, window, cx);
     }
+    for t in &item.texts {
+        paint_text(t, a, view, window, cx);
+    }
 }
 
 pub fn paint_thumbnail(els: &[Element], b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     window.with_content_mask(Some(ContentMask { bounds: b }), |window| paint_thumbnail_clipped(els, b, window, cx));
 }
 
-fn thumbnail_line_runs(t: &RichText, line: std::ops::Range<usize>, base: u32, bold_all: bool, alpha: f32) -> Vec<TextRun> {
+fn hand_line_runs(t: &RichText, line: std::ops::Range<usize>, base: u32, bold_all: bool, alpha: f32) -> Vec<TextRun> {
     let mut runs: Vec<TextRun> = Vec::new();
     let mut last = None;
     for i in line {
@@ -249,6 +292,26 @@ fn thumbnail_line_runs(t: &RichText, line: std::ops::Range<usize>, base: u32, bo
     runs
 }
 
+fn code_line_runs(text: &str, alpha: f32) -> Vec<TextRun> {
+    let mut colors = vec![CODE_FG; text.len()];
+    for (r, c) in highlight_code_line(text) {
+        colors[r].fill(c);
+    }
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut last = None;
+    for (b, ch) in text.char_indices() {
+        let c = colors[b];
+        match runs.last_mut() {
+            Some(run) if last == Some(c) => run.len += ch.len_utf8(),
+            _ => {
+                runs.push(text_run(ch.len_utf8(), font(crate::app::MONO_FONT), color_a(c, alpha)));
+                last = Some(c);
+            }
+        }
+    }
+    runs
+}
+
 fn paint_thumbnail_clipped(els: &[Element], b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     let Some(bb) = els.iter().map(crate::render::rough::ink_bounds).reduce(|a, c| a.union(&c)) else { return };
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
@@ -267,54 +330,30 @@ fn paint_thumbnail_clipped(els: &[Element], b: Bounds<Pixels>, window: &mut Wind
             code_box: (el.shape == Shape::Code).then(|| el.bounds()),
             math: None,
             image: (el.shape == Shape::Image).then(|| ImagePaint { rect: el.bounds(), data: None }),
+            texts: if el.style.font_size * zoom < 3.0 { Vec::new() } else { element_texts(el) },
             no_stroke: false,
         };
         paint_item(&item, &view, window, cx);
-        if el.style.font_size * zoom < 3.0 {
-            continue;
-        }
-        let (fs, alpha) = (el.style.font_size, el.style.opacity);
-        match el.shape {
-            Shape::Text => paint_thumbnail_text(&el.text, el.points[0], ThumbText::Hand(el.style.stroke, false), fs, alpha, &view, window, cx),
-            Shape::Code => {
-                let o = el.points[0] + v2(crate::model::scene::CODE_PAD, crate::model::scene::CODE_PAD);
-                paint_thumbnail_text(&el.text, o, ThumbText::Code, fs, alpha, &view, window, cx);
-            }
-            Shape::Table => {
-                let Some(t) = el.table.as_ref() else { continue };
-                for (r, row) in t.cells.iter().enumerate() {
-                    for (c, cell) in row.iter().enumerate() {
-                        let o = el.points[0] + t.cell_origin(r, c) + v2(crate::model::scene::CELL_PAD_X, crate::model::scene::CELL_PAD_Y);
-                        let style = ThumbText::Hand(el.style.stroke, t.header && r == 0);
-                        paint_thumbnail_text(cell, o, style, fs, alpha, &view, window, cx);
-                    }
-                }
-            }
-            _ => {}
-        }
     }
 }
 
-#[derive(Clone, Copy)]
-enum ThumbText {
-    Hand(u32, bool),
-    Code,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_thumbnail_text(t: &RichText, o: V2, style: ThumbText, fs: f32, alpha: f32, view: &View, window: &mut Window, cx: &mut App) {
-    let line_h = fs * crate::model::scene::TEXT_LINE_HEIGHT;
-    for (i, line) in t.lines().into_iter().enumerate() {
+fn paint_text(t: &TextPaint, alpha: f32, view: &View, window: &mut Window, cx: &mut App) {
+    let fs = t.font_size * view.zoom;
+    if fs < 2.0 {
+        return;
+    }
+    let line_h = t.font_size * crate::model::scene::TEXT_LINE_HEIGHT;
+    for (i, line) in t.text.lines().into_iter().enumerate() {
         if line.is_empty() {
             continue;
         }
-        let text = t.slice(line.clone());
-        let runs = match style {
-            ThumbText::Code => vec![text_run(text.len(), font(crate::app::MONO_FONT), color_a(crate::model::text::CODE_FG, alpha))],
-            ThumbText::Hand(base, bold) => thumbnail_line_runs(t, line, base, bold, alpha),
+        let text = t.text.slice(line.clone());
+        let runs = match t.kind {
+            TextKind::Code => code_line_runs(&text, alpha),
+            TextKind::Hand(base, bold) => hand_line_runs(&t.text, line, base, bold, alpha),
         };
-        let shaped = window.text_system().shape_line(SharedString::from(text), px(fs * view.zoom), &runs, None);
-        let p = view.to_screen(o + v2(0., i as f32 * line_h));
+        let shaped = window.text_system().shape_line(SharedString::from(text), px(fs), &runs, None);
+        let p = view.to_screen(t.origin + v2(0., i as f32 * line_h));
         let (at, h) = (point(px(p.x), px(p.y)), px(line_h * view.zoom));
         let _ = shaped.paint_background(at, h, TextAlign::Left, None, window, cx);
         let _ = shaped.paint(at, h, TextAlign::Left, None, window, cx);

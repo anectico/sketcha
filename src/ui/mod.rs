@@ -394,7 +394,9 @@ impl Whiteboard {
                 ImagePaint { rect: b, data }
             });
             let no_stroke = presenting && el.shape == Shape::Frame;
-            items.push(PaintItem { drawable, alpha, code_box: (el.shape == Shape::Code).then_some(b), math, image, no_stroke });
+            let texts = if editing_id == Some(el.id) { Vec::new() } else { paint::element_texts(el) };
+            let code_box = (el.shape == Shape::Code).then_some(b);
+            items.push(PaintItem { drawable, alpha, code_box, math, image, texts, no_stroke });
         }
         self.want_images = want;
         if self.cache.len() > self.doc().elements.len() * 2 + 64 {
@@ -461,6 +463,10 @@ impl Whiteboard {
             vp = r;
         }
         let edit = self.editing.as_ref();
+        let editing_id = match edit.map(|e| e.target) {
+            Some(Target::Text(id) | Target::Cell(id, ..)) => Some(id),
+            _ => None,
+        };
         let numbers = doc.frames();
         for i in doc.paint_order() {
             let el = &doc.elements[i];
@@ -516,7 +522,10 @@ impl Whiteboard {
                 layer = layer.child(row);
                 continue;
             }
-            if !matches!(el.shape, Shape::Text | Shape::Code | Shape::Math | Shape::Table) || !vp.intersects(&el.bounds()) {
+            if editing_id != Some(el.id)
+                || !matches!(el.shape, Shape::Text | Shape::Code | Shape::Math | Shape::Table)
+                || !vp.intersects(&el.bounds())
+            {
                 continue;
             }
             let alpha = if self.erasing.contains(&el.id) { 0.2 } else { el.style.opacity };
