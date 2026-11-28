@@ -45,21 +45,21 @@ pub fn welcome_board() -> Doc {
 
     let id = b.add(Shape::Text, vec![v2(270., 112.)], Style { font_size: 34.0, ..s }, 2);
     b.el(id).text = rich(&[
-        ("ex-concept", accent),
+        ("Sketcha", accent),
         (": the whiteboard ", plain),
         ("with tables, maths and code", hl),
     ]);
 
     let rows = [
-        ["Most wanted", "Votes", "Here"],
-        ["Tables", "260", "yes"],
-        ["Highlight words", "185", "yes"],
-        ["Colour text ranges", "145", "yes"],
-        ["Tabs / many canvases", "88", "yes"],
-        ["Notebook paper", "83", "yes"],
-        ["LaTeX maths", "75", "yes"],
-        ["Code blocks", "49", "yes"],
-        ["Layers", "30", "yes"],
+        ["Feature", "Try it", "Here"],
+        ["Tables", "B", "yes"],
+        ["Highlight words", "Highlight", "yes"],
+        ["Colour text ranges", "panel", "yes"],
+        ["Tabs / many canvases", "+ tab", "yes"],
+        ["Notebook paper", "Paper menu", "yes"],
+        ["LaTeX maths", "F", "yes"],
+        ["Code blocks", "C", "yes"],
+        ["Layers", "Layers panel", "yes"],
     ];
     let data: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect();
     let id = b.add(Shape::Table, vec![v2(270., 190.)], Style { font_size: 18.0, roughness: 1.0, ..s }, 1);

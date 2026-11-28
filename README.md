@@ -1,7 +1,11 @@
-# ex-concept — a hand-drawn whiteboard in Rust + GPUI, in the browser
+# Sketcha
 
-Infinite canvas built with Zed's GPUI, compiled to WebAssembly and
-rendered on the GPU (WebGPU, WebGL2 fallback).
+A hand-drawn infinite whiteboard written in Rust with Zed's GPUI, compiled to WebAssembly and
+rendered on the GPU (WebGPU, with a WebGL2 fallback). It runs entirely in the browser as static
+files: no account, no backend, everything stays on your device.
+
+Beyond sketching it covers what whiteboards usually leave out: tables, rich text, LaTeX maths,
+syntax-highlighted code, layers, frames you can present as slides, and version history.
 
 ## Run
 
@@ -55,20 +59,20 @@ originals in `assets/fonts/original/`). Serve it from a host that compresses (mo
 
 ## Features
 
-| Users asked for (GitHub 👍)               | Here |
-|-------------------------------------------|------|
-| Tables (260)                              | Table tool (B); Tab/Enter cell navigation; + / − rows & cols; header row; paste a Markdown or spreadsheet (TSV) table; typing a Markdown table into a text element turns it into a table |
-| Highlight words (185), colour ranges (145), rich text (38) | Per-character colour, highlight and bold, with a real caret, mouse/keyboard selection and ⌘B / ⌘⇧H |
-| Several canvases / tabs (88), "lost my canvas" | Board tabs (add, rename by double-click, delete with confirmation), autosaved to IndexedDB |
-| Notebook background (83), isometric grid  | Blank, Dots, Grid, Ruled (with margin) and Isometric paper |
-| LaTeX maths (75)                          | Formula tool (F): type LaTeX in an inline editor and see it typeset live by a built-in Rust TeX layout engine — fractions, roots, sub/superscripts, ∑/∫ with limits, Greek, \\left…\\right, matrices/cases, accents, \\mathbb; paste `$$…$$` to create one; unknown commands show in red |
-| Code blocks with syntax highlighting (49) | Code tool (C): monospace block, live highlighting, auto-indent, Tab inserts spaces |
-| Layers / organising big drawings (30)     | Layers panel: show/hide, lock, rename, reorder, delete, move selection to a layer |
-| Arrows jump on resize, heads too big (21) | Arrows bind to shapes and re-attach deterministically; S/M/L arrowheads (small by default) |
-| Partial eraser, highlighter, rounded rectangles | Partial eraser cuts freehand strokes; highlighter tool (M); sharp/round edges |
-| Pen lag on large drawings                 | GPU rendering, cached stroke geometry, viewport culling; "Perf test" board with 2,000 shapes pans at ~120 fps |
-| "I lost my canvas", can't save drawings   | IndexedDB autosave, board files, full backups, PNG/SVG export |
-| Self-hosting is hard (54)                 | Static files only: `web/` can be served by any web server; no backend needed |
+| Area | What you get |
+|------|--------------|
+| Tables | Table tool (B); Tab/Enter cell navigation; + / − rows & cols; header row; paste a Markdown or spreadsheet (TSV) table; typing a Markdown table into a text element turns it into a table |
+| Rich text | Per-character colour, highlight and bold, with a real caret, mouse/keyboard selection and ⌘B / ⌘⇧H |
+| Boards | Board tabs (add, rename by double-click, delete with confirmation), autosaved to IndexedDB |
+| Paper | Blank, Dots, Grid, Ruled (with margin) and Isometric |
+| Maths | Formula tool (F): type LaTeX in an inline editor and see it typeset live by a built-in Rust TeX layout engine — fractions, roots, sub/superscripts, ∑/∫ with limits, Greek, \\left…\\right, matrices/cases, accents, \\mathbb; paste `$$…$$` to create one; unknown commands show in red |
+| Code | Code tool (C): monospace block, live highlighting, auto-indent, Tab inserts spaces |
+| Layers | Layers panel: show/hide, lock, rename, reorder, delete, move selection to a layer |
+| Arrows | Arrows bind to shapes and re-attach deterministically; S/M/L arrowheads (small by default) |
+| Drawing | Partial eraser cuts freehand strokes; highlighter tool (M); sharp/round edges; pen pressure |
+| Performance | GPU rendering, cached stroke geometry, viewport culling; the "Perf test" board with 2,000 shapes pans at ~120 fps |
+| Safety of your work | IndexedDB autosave, version history, board files, full backups, PNG/SVG export |
+| Self-hosting | Static files only: `web/` can be served by any web server |
 
 ## Roadmap (planned, not built yet)
 1. **Shareable read-only links** — the board compressed into the URL itself, no server needed.
