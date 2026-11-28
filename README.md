@@ -117,3 +117,9 @@ scripts/           build.sh, serve.sh, subset-fonts.sh
 
 GPUI comes from the `gpui-pre` 0.3.14 crates (snapshot of zed@f126950, incl. `gpui_web`).
 Fonts (OFL): IBM Plex Sans (UI), Kalam (hand-drawn), JetBrains Mono (code), STIX Two Text + Noto Sans Math (maths).
+
+## License
+
+Sketcha is licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE.md)
+(FSL-1.1-ALv2). Each version becomes available under Apache 2.0 two years after its release.
+Bundled fonts keep their own SIL Open Font License (`assets/fonts/OFL.txt`).
