@@ -379,14 +379,7 @@ impl Whiteboard {
             }
             panel = panel.child(section("Arrowhead").child(row));
         }
-        let units = {
-            let mut groups = std::collections::HashSet::new();
-            self.selected
-                .iter()
-                .filter_map(|id| self.get(*id))
-                .filter(|e| e.group.is_none_or(|g| groups.insert(g)))
-                .count()
-        };
+        let units = self.units().len();
         if units >= 2 && !editing_element {
             let mut row = div().flex().flex_wrap().gap(px(4.));
             for k in 0..6u8 {

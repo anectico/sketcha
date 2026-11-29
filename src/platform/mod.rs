@@ -38,6 +38,7 @@ pub fn file_stem(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .take(80)
         .collect();
     let s = s.trim_matches('-').to_string();
     if s.is_empty() { "board".into() } else { s }

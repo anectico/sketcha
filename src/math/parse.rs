@@ -36,6 +36,7 @@ pub(crate) enum Node {
     Sym { text: String, font: MFont, class: Class, error: bool },
     Group(Vec<Node>),
     Frac { num: Box<Node>, den: Box<Node>, bar: bool },
+    Styled { style: MStyle, body: Box<Node> },
     Sqrt { index: Option<Box<Node>>, body: Box<Node> },
     Scripts { base: Box<Node>, sup: Option<Box<Node>>, sub: Option<Box<Node>> },
     BigOp { text: String, integral: bool, limits: Limits },
@@ -52,6 +53,7 @@ impl Node {
             Node::Sym { class, .. } => *class,
             Node::BigOp { .. } | Node::Func { .. } => Class::Op,
             Node::Scripts { base, .. } => base.class().unwrap_or(Class::Ord),
+            Node::Styled { body, .. } => return body.class(),
             Node::Frac { .. } | Node::Delim { .. } | Node::Matrix { .. } => Class::Inner,
             Node::Space(_) => return None,
             _ => Class::Ord,
@@ -174,6 +176,9 @@ pub(crate) fn symbol(name: &str) -> Option<(&'static str, Class, MFont)> {
         "rceil" => ("⌉", Close, Symbol),
         "{" | "lbrace" => ("{", Open, Upright),
         "}" | "rbrace" => ("}", Close, Upright),
+        "lbrack" => ("[", Open, Upright),
+        "rbrack" => ("]", Close, Upright),
+        "colon" => (":", Punct, Upright),
         "|" | "Vert" => ("‖", Ord, Symbol),
         "vert" => ("|", Ord, Upright),
         "lvert" => ("|", Open, Upright),
@@ -258,8 +263,16 @@ impl Parser {
     }
 
     pub(crate) fn skip_ws(&mut self) {
-        while self.peek().is_some_and(|c| c.is_whitespace()) {
-            self.i += 1;
+        loop {
+            match self.peek() {
+                Some(c) if c.is_whitespace() => self.i += 1,
+                Some('%') => {
+                    while self.peek().is_some_and(|c| c != '\n') {
+                        self.i += 1;
+                    }
+                }
+                _ => break,
+            }
         }
     }
 
@@ -474,7 +487,12 @@ impl Parser {
             }
             Some('{') => {
                 self.i += 1;
-                let row = self.parse_row(false);
+                let mut row = self.parse_row(false);
+                while matches!(self.peek_command().as_deref(), Some("\\" | "cr")) {
+                    self.read_command();
+                    self.skip_row_spacing();
+                    row.extend(self.parse_row(false));
+                }
                 if self.peek() == Some('}') {
                     self.i += 1;
                 }
@@ -551,16 +569,14 @@ impl Parser {
             "frac" | "dfrac" | "tfrac" | "cfrac" => {
                 let num = self.parse_arg();
                 let den = self.parse_arg();
-                Node::Frac { num: Box::new(num), den: Box::new(den), bar: true }
+                let frac = Node::Frac { num: Box::new(num), den: Box::new(den), bar: true };
+                with_style(frac, &name)
             }
-            "binom" => {
+            "binom" | "dbinom" | "tbinom" => {
                 let num = self.parse_arg();
                 let den = self.parse_arg();
-                Node::Delim {
-                    left: "(".into(),
-                    right: ")".into(),
-                    body: Box::new(Node::Frac { num: Box::new(num), den: Box::new(den), bar: false }),
-                }
+                let frac = Node::Frac { num: Box::new(num), den: Box::new(den), bar: false };
+                with_style(Node::Delim { left: "(".into(), right: ")".into(), body: Box::new(frac) }, &name)
             }
             "sqrt" => {
                 self.skip_ws();
@@ -576,11 +592,12 @@ impl Parser {
                 };
                 Node::Sqrt { index, body: Box::new(self.parse_arg()) }
             }
-            "text" | "textrm" | "textup" | "mbox" | "mathrm" => {
-                sym(&expand_symbols(&self.read_raw_group()), Class::Ord, MFont::Upright)
-            }
-            "textit" | "mathit" => sym(&expand_symbols(&self.read_raw_group()), Class::Ord, MFont::Italic),
-            "textbf" | "mathbf" | "boldsymbol" | "bm" => sym(&expand_symbols(&self.read_raw_group()), Class::Ord, MFont::Bold),
+            "text" | "textrm" | "textup" | "mbox" => sym(&expand_symbols(&self.read_raw_group()), Class::Ord, MFont::Upright),
+            "textit" => sym(&expand_symbols(&self.read_raw_group()), Class::Ord, MFont::Italic),
+            "textbf" => sym(&expand_symbols(&self.read_raw_group()), Class::Ord, MFont::Bold),
+            "mathrm" => sym(&self.read_math_text(), Class::Ord, MFont::Upright),
+            "mathit" => sym(&self.read_math_text(), Class::Ord, MFont::Italic),
+            "mathbf" | "boldsymbol" | "bm" => sym(&self.read_math_text(), Class::Ord, MFont::Bold),
             "operatorname" => {
                 self.skip_ws();
                 let starred = self.peek() == Some('*');
@@ -626,8 +643,13 @@ impl Parser {
             ";" | "thickspace" => Node::Space(5.0 / 18.0),
             "!" => Node::Space(-3.0 / 18.0),
             " " | "enspace" => Node::Space(0.5),
-            "displaystyle" | "textstyle" | "limits" | "nolimits" | "left." | "big" | "Big" | "bigg"
-            | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "hline" => Node::Group(vec![]),
+            "displaystyle" => self.styled_rest(MStyle::Display),
+            "textstyle" => self.styled_rest(MStyle::Text),
+            "scriptstyle" => self.styled_rest(MStyle::Script),
+            "scriptscriptstyle" => self.styled_rest(MStyle::ScriptScript),
+            "limits" | "nolimits" | "big" | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" | "hline" => {
+                Node::Space(0.0)
+            }
             n if n.chars().next().is_some_and(char::is_whitespace) => Node::Space(0.5),
             _ => Node::Sym { text: format!("\\{name}"), font: MFont::Upright, class: Class::Ord, error: true },
         }
@@ -652,6 +674,14 @@ impl Parser {
         }
     }
 
+    pub(crate) fn styled_rest(&mut self, style: MStyle) -> Node {
+        Node::Styled { style, body: Box::new(Node::Group(self.parse_row(false))) }
+    }
+
+    pub(crate) fn read_math_text(&mut self) -> String {
+        expand_symbols(&self.read_raw_group()).chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
     pub(crate) fn accent(&mut self, kind: Accent) -> Node {
         Node::Accent { kind, body: Box::new(self.parse_arg()) }
     }
@@ -659,8 +689,9 @@ impl Parser {
     pub(crate) fn parse_env(&mut self) -> Node {
         let env = self.read_raw_group();
         self.skip_ws();
-        let has_spec = env == "array" && self.peek() == Some('{');
-        let spec: Vec<char> = if has_spec { array_columns(&self.read_raw_group()) } else { Vec::new() };
+        let takes_arg = matches!(env.as_str(), "array" | "alignedat" | "alignat" | "alignat*");
+        let arg = if takes_arg && self.peek() == Some('{') { self.read_raw_group() } else { String::new() };
+        let spec: Vec<char> = if env == "array" { array_columns(&arg) } else { Vec::new() };
         let mut rows: Vec<Vec<Node>> = vec![vec![]];
         loop {
             let cell = self.parse_row(false);
@@ -695,7 +726,14 @@ impl Parser {
             "vmatrix" => ("|", "|", vec!['c'; cols]),
             "Vmatrix" => ("‖", "‖", vec!['c'; cols]),
             "cases" => ("{", ".", vec!['l'; cols]),
-            "aligned" | "align" | "align*" | "split" => {
+            "aligned" | "align" | "align*" | "split" | "alignedat" | "alignat" | "alignat*" => {
+                for row in &mut rows {
+                    for cell in row.iter_mut().skip(1).step_by(2) {
+                        if let Node::Group(g) = cell {
+                            g.insert(0, Node::Group(vec![]));
+                        }
+                    }
+                }
                 (".", ".", (0..cols).map(|i| if i % 2 == 0 { 'R' } else { 'l' }).collect())
             }
             "array" if !spec.is_empty() => (".", ".", spec),
@@ -708,6 +746,15 @@ impl Parser {
             Node::Delim { left: left.into(), right: right.into(), body: Box::new(m) }
         }
     }
+}
+
+pub(crate) fn with_style(node: Node, command: &str) -> Node {
+    let style = match command {
+        "dfrac" | "cfrac" | "dbinom" => MStyle::Display,
+        "tfrac" | "tbinom" => MStyle::Text,
+        _ => return node,
+    };
+    Node::Styled { style, body: Box::new(node) }
 }
 
 pub(crate) fn is_blank_group(node: &Node) -> bool {
@@ -778,6 +825,7 @@ fn text_space(name: &str) -> Option<&'static str> {
         "quad" => "\u{2003}",
         "qquad" => "\u{2003}\u{2003}",
         "!" => "",
+        "\\" => " ",
         _ => return None,
     })
 }

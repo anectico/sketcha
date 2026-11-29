@@ -113,8 +113,11 @@ impl Whiteboard {
         if self.selected.is_empty() {
             return;
         }
-        self.begin();
         let sel = std::mem::take(&mut self.selected);
+        if !self.doc().elements.iter().any(|e| sel.contains(&e.id)) {
+            return;
+        }
+        self.begin();
         self.doc_mut().elements.retain(|e| !sel.contains(&e.id));
         self.commit();
     }

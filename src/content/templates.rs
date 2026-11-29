@@ -199,8 +199,7 @@ fn slides() -> Doc {
     let mut b = B::new("Lesson slides");
     b.doc.paper = Paper::Blank;
     let (w, h, gap) = (960., 540., 120.);
-    let f1 = b.frame(0., 0., w, h, "Title", Some(0xf8f9fa));
-    let _ = f1;
+    b.frame(0., 0., w, h, "Title", Some(0xf8f9fa));
     b.text(80., 180., "Pythagoras' theorem", 56., 0x1e1e1e);
     b.text(84., 270., "A short lesson · click Present to start", 26., 0x868e96);
 
@@ -213,8 +212,7 @@ fn slides() -> Doc {
     let x3 = (w + gap) * 2.0;
     b.frame(x3, 0., w, h, "Example", Some(0xf8f9fa));
     b.text(x3 + 60., 50., "Example", 40., 0x1971c2);
-    let tri = b.add(Shape::Line, vec![v2(x3 + 120., 420.), v2(x3 + 420., 420.)], Style::default());
-    let _ = tri;
+    b.add(Shape::Line, vec![v2(x3 + 120., 420.), v2(x3 + 420., 420.)], Style::default());
     b.add(Shape::Line, vec![v2(x3 + 420., 420.), v2(x3 + 420., 195.)], Style::default());
     b.add(Shape::Line, vec![v2(x3 + 420., 195.), v2(x3 + 120., 420.)], Style::default());
     b.text(x3 + 250., 430., "4", 24., 0x1e1e1e);
@@ -263,11 +261,10 @@ pub fn builtin_library() -> Vec<(&'static str, Vec<Element>)> {
     b.add(Shape::Line, vec![v2(0., 18.), v2(0., 120.)], s);
     b.add(Shape::Line, vec![v2(120., 18.), v2(120., 120.)], s);
     b.shape(Shape::Ellipse, 0., 0., 120., 34., Style { fill: Some(0xd0ebff), fill_style: FillStyle::Solid, ..s });
-    let arc = b.add(Shape::Pencil, (0..=16).map(|i| {
+    b.add(Shape::Pencil, (0..=16).map(|i| {
         let t = std::f32::consts::PI * i as f32 / 16.0;
         v2(60. - 60. * t.cos(), 120. + 15. * t.sin())
     }).collect(), Style { roughness: 0.0, ..s });
-    let _ = arc;
     out.push(("Database", b.doc.elements));
 
     let mut b = B::new("");

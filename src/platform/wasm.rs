@@ -61,7 +61,8 @@ fn decoded(v: JsValue) -> Option<super::Decoded> {
     let h = get("h")?.as_f64()? as u32;
     let rgba = js_sys::Uint8Array::new(&get("rgba")?).to_vec();
     let url = get("url")?.as_string()?;
-    (rgba.len() == (w * h * 4) as usize).then_some(super::Decoded { w, h, rgba, url })
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    (w > 0 && h > 0 && rgba.len() == expected).then_some(super::Decoded { w, h, rgba, url })
 }
 
 pub fn decode_bytes(bytes: &[u8]) -> impl Future<Output = Option<super::Decoded>> + use<> {

@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum MStyle {
     Display,
     Text,
@@ -116,6 +116,7 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
     match node {
         Node::Sym { text, font, error, .. } => glyph_box(ctx, text, *font, size, *error),
         Node::Group(nodes) => layout_row(ctx, nodes, st),
+        Node::Styled { style, body } => layout(ctx, body, *style),
         Node::Space(em) => MathLayout { width: em * size, ..Default::default() },
         Node::Func { name, .. } => glyph_box(ctx, name, MFont::Upright, size, false),
         Node::BigOp { text, integral, .. } => {
@@ -248,7 +249,7 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
             let half = (b.ascent - axis).max(b.descent + axis) + 0.08 * size;
             let mut out = MathLayout::default();
             let mut x = 0.0;
-            let small = half * 2.0 <= 1.1 * size;
+            let small = half <= 0.56 * size;
             let put = |out: &mut MathLayout, ctx: &mut Ctx, d: &str, x: &mut f32| {
                 if d == "." {
                     *x += 0.05 * size;
@@ -343,7 +344,7 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
                     for cx in xs {
                         out.rules.push((v2(cx - r, y - 0.1 * size - r), v2(cx + r, y - 0.1 * size + r)));
                     }
-                    out.ascent += 0.2 * size;
+                    out.ascent += 0.23 * size;
                 }
             }
             out
@@ -363,7 +364,7 @@ pub(crate) fn layout(ctx: &mut Ctx, node: &Node, st: MStyle) -> MathLayout {
             let row_desc: Vec<f32> = cells.iter().map(|r| r.iter().map(|b| b.descent).fold(0.25 * size, f32::max)).collect();
             let gap_y = 0.3 * size;
             let gap_x = 0.9 * size;
-            let col_gap = |a: char| if a == 'R' { 0.15 * size } else { gap_x };
+            let col_gap = |a: char| if a == 'R' { 0.0 } else { gap_x };
             let total_h: f32 = row_asc.iter().sum::<f32>() + row_desc.iter().sum::<f32>() + gap_y * (cells.len().max(1) - 1) as f32;
             let mut y = -axis - total_h / 2.0;
             let mut out = MathLayout::default();

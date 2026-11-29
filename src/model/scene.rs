@@ -295,7 +295,7 @@ impl Table {
     }
 
     pub fn cell_origin(&self, r: usize, c: usize) -> V2 {
-        v2(self.cols[..c].iter().sum(), self.rows[..r].iter().sum())
+        v2(self.cols.iter().take(c).sum(), self.rows.iter().take(r).sum())
     }
 
     pub fn cell_at(&self, local: V2) -> Option<(usize, usize)> {

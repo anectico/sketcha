@@ -107,15 +107,14 @@ impl Writer<'_> {
         if self.m.width(text, f, size) <= room {
             return text.to_string();
         }
-        let mut chars: Vec<char> = text.chars().collect();
-        while !chars.is_empty() {
-            chars.pop();
-            let candidate: String = chars.iter().chain(std::iter::once(&'…')).collect();
-            if self.m.width(&candidate, f, size) <= room {
-                return candidate;
-            }
+        let chars: Vec<char> = text.chars().collect();
+        let with_ellipsis = |n: usize| -> String { chars[..n].iter().chain(std::iter::once(&'…')).collect() };
+        let (mut lo, mut hi) = (0, chars.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if self.m.width(&with_ellipsis(mid), f, size) <= room { lo = mid } else { hi = mid - 1 }
         }
-        "…".to_string()
+        with_ellipsis(lo)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -195,7 +194,7 @@ impl Writer<'_> {
         let base = r.min.y + r.size().y / 2.0 + (asc - desc) / 2.0;
         let room = el.bounds().size().x.max(60.0) - 2.0;
         let label = self.fit_with_ellipsis(&el.text.to_string(), &f, FRAME_LABEL_FS, room);
-        self.run(&label, &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x6c6c80, 1.0, None);
+        self.run(&label, &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x6c6c80, el.style.opacity, None);
     }
 
     fn math(&mut self, l: &MathLayout, origin: V2, color: u32, alpha: f32) {
@@ -341,16 +340,17 @@ pub fn export(
                         if t.cells[r][c].len() == 0 {
                             continue;
                         }
-                        let origin = el.points[0] + t.cell_origin(r, c) + v2(CELL_PAD_X, CELL_PAD_Y);
+                        let cell_min = el.points[0] + t.cell_origin(r, c);
+                        let origin = cell_min + v2(CELL_PAD_X, CELL_PAD_Y);
                         let clip = format!("{CLIP_ID_SLOT}-cell{}", w.clips);
                         w.clips += 1;
                         let _ = writeln!(
                             w.out,
                             r#"<clipPath id="{clip}"><rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}"/></clipPath><g clip-path="url(#{clip})">"#,
-                            origin.x + o.x,
-                            origin.y + o.y,
-                            (t.cols[c] - CELL_PAD_X * 2.0 + 4.0).max(4.0),
-                            b.max.y - origin.y
+                            cell_min.x + o.x,
+                            cell_min.y + o.y,
+                            t.cols[c],
+                            t.rows[r]
                         );
                         w.rich_text(&t.cells[r][c], origin, HAND_FONT, fs, el.style.stroke, 1.0, false, t.header && r == 0);
                         w.out.push_str("</g>\n");

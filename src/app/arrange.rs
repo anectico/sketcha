@@ -56,7 +56,18 @@ impl Whiteboard {
 
     pub(crate) fn units(&self) -> Vec<(Vec<u64>, Rect)> {
         let mut units: Vec<(Option<u64>, Vec<u64>, Rect)> = Vec::new();
-        for e in self.doc().elements.iter().filter(|e| self.selected.contains(&e.id)) {
+        let selected: Vec<&Element> = self.doc().elements.iter().filter(|e| self.selected.contains(&e.id)).collect();
+        let carriers: Vec<(u64, bool, Rect)> = selected
+            .iter()
+            .filter(|e| e.shape.is_box() || e.shape == Shape::Frame)
+            .map(|e| (e.id, e.shape == Shape::Frame, e.bounds()))
+            .collect();
+        let carried = |e: &Element| {
+            let b = e.bounds();
+            let carries = |frame: bool| if frame { e.shape != Shape::Frame } else { e.shape == Shape::Text };
+            carriers.iter().any(|(id, frame, r)| *id != e.id && carries(*frame) && r.contains_rect(&b))
+        };
+        for e in selected.iter().copied().filter(|e| !carried(e)) {
             let b = e.bounds();
             match e.group.and_then(|g| units.iter_mut().find(|u| u.0 == Some(g))) {
                 Some(u) => {
