@@ -25,13 +25,25 @@ pub struct Drawable {
     pub screen: std::cell::RefCell<Option<crate::render::paint::ScreenPaths>>,
 }
 
-pub fn pressure_outline(pts: &[V2], pressures: &[f32], width: f32) -> Vec<V2> {
+pub fn pressure_outline(raw_pts: &[V2], raw_pressures: &[f32], width: f32) -> Vec<V2> {
+    let mut pts: Vec<V2> = Vec::with_capacity(raw_pts.len());
+    let mut pressures: Vec<f32> = Vec::with_capacity(raw_pts.len());
+    for (i, p) in raw_pts.iter().enumerate() {
+        if pts.last().is_none_or(|q| (*p - *q).len() > 1e-3) {
+            pts.push(*p);
+            pressures.push(raw_pressures.get(i).copied().unwrap_or(0.5));
+        }
+    }
     let n = pts.len();
+    if n == 0 {
+        return Vec::new();
+    }
     let radius = |i: usize| {
-        let p = pressures.get(i).copied().unwrap_or(0.5).clamp(0.0, 1.0);
+        let p = pressures[i];
+        let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.5 };
         width * (0.2 + p * 1.1)
     };
-    if pts.iter().all(|p| *p == pts[0]) {
+    if n == 1 {
         let r = radius(0).max(0.5);
         return (0..16).map(|i| pts[0] + v2(1.0, 0.0).rotate(i as f32 / 16.0 * TAU) * r).collect();
     }
@@ -202,6 +214,7 @@ fn hachure_lines(poly: &[V2], gap: f32, angle: f32) -> Vec<(V2, V2)> {
     if !(span.is_finite() && gap > 0.0) {
         return lines;
     }
+    let gap = gap.max(span / MAX_HACHURE_LINES as f32);
     let count = ((span / gap - 0.5).ceil().max(0.0) as usize).min(MAX_HACHURE_LINES);
     for k in 0..count {
         let y = min_y + gap * (k as f32 + 0.5);

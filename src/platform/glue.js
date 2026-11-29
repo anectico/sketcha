@@ -10,7 +10,7 @@ function openDb(version) {
     r.onblocked = () => {
       blocked = true;
       reportBlocked();
-      rej(new Error('The board database is blocked by another ex-concept tab'));
+      rej(new Error('The board database is blocked by another Sketcha tab'));
     };
     r.onsuccess = () => { if (blocked) r.result.close(); else res(r.result); };
     r.onerror = () => rej(r.error);
@@ -20,7 +20,7 @@ let blockedReported = false;
 function reportBlocked() {
   if (blockedReported) return;
   blockedReported = true;
-  INBOX.push({ t: 'err', m: 'Storage is blocked by another ex-concept tab — close it and reload, changes are not saved' });
+  INBOX.push({ t: 'err', m: 'Storage is blocked by another Sketcha tab — close it and reload, changes are not saved' });
 }
 function db() {
   if (!dbp) {
@@ -105,6 +105,7 @@ export function pick_text_file(accept) {
 }
 const MAX_DIM = 2048;
 const MAX_BOARD_FILE = 256 * 1024 * 1024;
+const MAX_IMAGE_FILE = 64 * 1024 * 1024;
 const IMGS = new Map();
 const BOARDS = new Map();
 let imgKey = 1;
@@ -117,8 +118,24 @@ function blobToDataUrl(blob) {
     r.readAsDataURL(blob);
   });
 }
+async function bitmapOf(blob) {
+  try {
+    return await createImageBitmap(blob);
+  } catch (e) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      return await createImageBitmap(img);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
 async function decodeBlob(blob, keepUrl) {
-  const bmp = await createImageBitmap(blob);
+  if (!keepUrl && blob.size > MAX_IMAGE_FILE) throw new Error('image too large');
+  const bmp = await bitmapOf(blob);
   const s = Math.min(1, MAX_DIM / Math.max(bmp.width, bmp.height));
   const w = Math.max(1, Math.round(bmp.width * s)), h = Math.max(1, Math.round(bmp.height * s));
   const c = document.createElement('canvas');
@@ -161,6 +178,7 @@ function queueFiles(files, x, y) {
       continue;
     }
     if (!f.type.startsWith('image/')) { INBOX.push({ t: 'err', m: `${f.name} is not an image` }); continue; }
+    if (f.size > MAX_IMAGE_FILE) { INBOX.push({ t: 'err', m: `${f.name} is too large to add` }); continue; }
     decodeBlob(f, null).then((d) => {
       const k = imgKey++;
       IMGS.set(k, d);

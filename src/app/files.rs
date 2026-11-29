@@ -19,7 +19,7 @@ impl Whiteboard {
         self.finish_editing();
         let used = storage::files_used(self.boards.iter().flat_map(|b| &b.elements));
         self.with_stored_files(used, cx, |this, files, cx| {
-            web::download("ex-concept-backup.json", "application/json", &storage::boards_to_file(&this.boards, &files));
+            web::download("sketcha-backup.json", "application/json", &storage::boards_to_file(&this.boards, &files));
             this.show_toast(format!("Backed up {} boards", this.boards.len()), cx);
         });
     }

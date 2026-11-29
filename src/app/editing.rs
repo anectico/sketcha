@@ -70,7 +70,7 @@ impl Whiteboard {
             _ => None,
         };
         let buffer = match target {
-            Target::BoardName(i) => RichText::from(self.boards[i].name.as_str()),
+            Target::BoardName(i) => RichText::from(self.boards.get(i).map_or("", |b| b.name.as_str())),
             Target::LayerName(id) => RichText::from(self.doc().layer(id).map_or("", |l| l.name.as_str())),
             _ => RichText::default(),
         };
@@ -130,8 +130,8 @@ impl Whiteboard {
             }
             Target::Cell(id, ..) => self.push_edit_undo(ed.snapshot.unwrap(), id),
             Target::BoardName(i) => {
-                if !ed.buffer.is_blank() {
-                    self.boards[i].name = ed.buffer.to_string().trim().to_string();
+                if let Some(board) = self.boards.get_mut(i).filter(|_| !ed.buffer.is_blank()) {
+                    board.name = ed.buffer.to_string().trim().to_string();
                 }
             }
             Target::LayerName(id) => {
@@ -357,7 +357,7 @@ impl Whiteboard {
                 e.bounds().inflate(4.0).contains(w) || (e.shape == Shape::Math && e.math_editor_rect().contains(w))
             }),
             Some(Target::Cell(id, r, c)) => self.get(id).is_some_and(|e| {
-                let t = e.table.as_ref().unwrap();
+                let Some(t) = e.table.as_ref().filter(|t| r < t.rows.len() && c < t.cols.len()) else { return false };
                 let o = e.points[0] + t.cell_origin(r, c);
                 Rect { min: o, max: o + v2(t.cols[c], t.rows[r]) }.contains(w)
             }),

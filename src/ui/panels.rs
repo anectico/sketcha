@@ -106,7 +106,7 @@ impl Whiteboard {
                 })))
             })
             .child(div().flex_1())
-            .when(doc.elements.iter().any(|e| self.selected.contains(&e.id) && e.layer != doc.active_layer), |d| {
+            .when(self.active_layer_editable() && doc.elements.iter().any(|e| self.selected.contains(&e.id) && e.layer != doc.active_layer), |d| {
                 d.child(option_button("layer-move", false).px(px(6.)).text_size(px(11.)).child("Move selection here").on_click(
                     cx.listener(|this, _, _, cx| {
                         this.selection_to_active_layer();

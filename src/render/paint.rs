@@ -808,7 +808,7 @@ fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
         Icon::Transparent => {
             poly(&mut path, &[(5., 19.), (19., 5.)], false);
             if let Ok(pth) = path.with_style(stroke_options(lw)).build() {
-                window.paint_path(pth, color(0xe03131));
+                window.paint_path(pth, color(theme::ui(0xe03131)));
             }
             return;
         }

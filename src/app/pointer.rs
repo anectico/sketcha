@@ -88,7 +88,7 @@ impl Whiteboard {
                 self.start_editing(Target::Cell(id, 0, 0), true);
             }
             tool => {
-                let shape = tool.shape().unwrap();
+                let Some(shape) = tool.shape() else { return };
                 self.begin();
                 let pts = if shape == Shape::Pencil { vec![w] } else { vec![w, w] };
                 let mut style = self.style;

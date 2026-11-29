@@ -62,7 +62,16 @@ fn parse_saved(raw: &str) -> Option<Saved> {
 }
 
 async fn back_up_unreadable(what: &str, raw: &str) -> bool {
-    web::kv_set(&format!("{UNREADABLE_PREFIX}{what}/{}", web::now_ms() as u64), raw).await
+    let prefix = format!("{UNREADABLE_PREFIX}{what}/");
+    let Some(existing) = web::kv_keys(&prefix).await else { return false };
+    for key in existing {
+        match web::kv_read(&key).await {
+            Ok(Some(kept)) if kept == raw => return true,
+            Ok(_) => {}
+            Err(()) => return false,
+        }
+    }
+    web::kv_set(&format!("{prefix}{}", web::now_ms() as u64), raw).await
 }
 
 async fn gate_after_reread(read: Result<Option<String>, ()>, what: &str, holds_data: fn(&str) -> Option<bool>) -> SaveGate {
@@ -77,7 +86,8 @@ async fn gate_after_reread(read: Result<Option<String>, ()>, what: &str, holds_d
         },
     };
     if gate == SaveGate::Closed {
-        web::notify(&format!("The saved {what} couldn't be read at startup and won't be overwritten — use Backup all, then reload the page"));
+        let advice = if what == "boards" { "use Backup all, then reload the page" } else { "reload the page" };
+        web::notify(&format!("The saved {what} couldn't be read at startup and won't be overwritten — {advice}"));
     }
     gate
 }
@@ -100,7 +110,7 @@ pub async fn load() -> Option<Saved> {
         }
     };
     let parsed = parse_saved(&raw);
-    if parsed.is_none() && !back_up_unreadable("boards", &raw).await {
+    if parsed.is_none() && boards_hold_data(&raw) != Some(false) && !back_up_unreadable("boards", &raw).await {
         SAVE_GATE.set(SaveGate::Recheck);
     }
     parsed.map(|mut s| {
@@ -247,6 +257,9 @@ fn parse_history(raw: &str) -> Option<Vec<Version>> {
         fix_ids(&mut d);
         ver.elements = d.elements;
         ver.layers = d.layers;
+        if let Some(name) = &mut ver.name {
+            clip_name(name);
+        }
         ver.at.is_finite()
     });
     Some(v)
@@ -375,6 +388,7 @@ fn parse_library(raw: &str) -> Option<Vec<LibItem>> {
         d.elements = std::mem::take(&mut it.elements);
         fix_ids(&mut d);
         it.elements = d.elements;
+        clip_name(&mut it.name);
         !it.elements.is_empty()
     });
     Some(items)
@@ -458,7 +472,7 @@ pub fn boards_to_file(boards: &[Doc], files: &Files) -> String {
 pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
     let file: AnyFile = serde_json::from_str(text).map_err(|e| {
         let msg = e.to_string();
-        if msg.contains("did not match any variant") { "not an ex-concept board file".to_string() } else { msg }
+        if msg.contains("did not match any variant") { "not a Sketcha board file".to_string() } else { msg }
     })?;
     let (mut docs, files) = match file {
         AnyFile::Board { board, files } => (vec![board], files),
@@ -476,10 +490,26 @@ pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
     let files = files
         .into_iter()
         .filter(|(id, url)| {
-            used.contains(id) && url.starts_with("data:image/") && url.len() < 40_000_000 && id_matches(id, url)
+            used.contains(id) && is_raster_data_url(url) && url.len() < 40_000_000 && id_matches(id, url)
         })
         .collect();
     Ok((docs, files))
+}
+
+fn is_raster_data_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("data:image/") else { return false };
+    let payload = ["png", "jpeg", "webp", "gif"]
+        .iter()
+        .find_map(|kind| rest.strip_prefix(kind).and_then(|r| r.strip_prefix(";base64,")));
+    payload.is_some_and(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')))
+}
+
+const MAX_NAME_CHARS: usize = 200;
+
+fn clip_name(name: &mut String) {
+    if let Some((cut, _)) = name.char_indices().nth(MAX_NAME_CHARS) {
+        name.truncate(cut);
+    }
 }
 
 const MAX_ID: u64 = 1 << 48;
@@ -489,6 +519,8 @@ const MAX_COORD: f32 = 1e8;
 pub fn fix_ids(d: &mut Doc) {
     let mut seen_layers = HashSet::new();
     d.layers.retain(|l| l.id <= MAX_LAYER_ID && seen_layers.insert(l.id));
+    clip_name(&mut d.name);
+    d.layers.iter_mut().for_each(|l| clip_name(&mut l.name));
     d.elements.retain_mut(|e| {
         let in_range = e.points.iter().all(|p| p.x.abs() <= MAX_COORD && p.y.abs() <= MAX_COORD);
         if !e.is_finite() || !in_range {

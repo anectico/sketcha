@@ -327,7 +327,7 @@ impl Whiteboard {
                     self.math.insert(el.id, (key, Rc::new(layout)));
                 }
                 _ => {
-                    let t = el.table.as_mut().unwrap();
+                    let Some(t) = el.table.as_mut() else { continue };
                     for r in 0..t.rows.len() {
                         for c in 0..t.cols.len() {
                             let m = measure_text(window, &t.cells[r][c], HAND_FONT, fs, t.header && r == 0);
@@ -418,10 +418,10 @@ impl Whiteboard {
             && editing_id.is_none()
             && !matches!(self.drag, Drag::Moving { .. } | Drag::Creating { .. });
         let edit_cell = match self.editing.as_ref().map(|e| e.target) {
-            Some(Target::Cell(id, r, c)) => self.get(id).map(|e| {
-                let t = e.table.as_ref().unwrap();
+            Some(Target::Cell(id, r, c)) => self.get(id).and_then(|e| {
+                let t = e.table.as_ref().filter(|t| r < t.rows.len() && c < t.cols.len())?;
                 let o = e.points[0] + t.cell_origin(r, c);
-                Rect { min: o, max: o + v2(t.cols[c], t.rows[r]) }
+                Some(Rect { min: o, max: o + v2(t.cols[c], t.rows[r]) })
             }),
             Some(Target::Text(id)) => self.get(id).map(|e| {
                 if e.shape == Shape::Frame { e.frame_label_rect() } else { e.bounds().inflate(pad) }
@@ -481,7 +481,7 @@ impl Whiteboard {
                     continue;
                 }
                 let fs = FRAME_LABEL_FS * view.zoom;
-                if fs < 4.0 {
+                if fs < 4.0 && editing.is_none() {
                     continue;
                 }
                 let alpha = if self.erasing.contains(&el.id) { 0.2 } else { el.style.opacity };
@@ -615,7 +615,7 @@ impl Whiteboard {
                     );
                 }
                 _ => {
-                    let t = el.table.as_ref().unwrap();
+                    let Some(t) = el.table.as_ref() else { continue };
                     for r in 0..t.rows.len() {
                         for c in 0..t.cols.len() {
                             let cell = &t.cells[r][c];

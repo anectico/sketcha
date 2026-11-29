@@ -70,7 +70,8 @@ pub fn typeset(src: &str, size: f32, m: &mut dyn Measure) -> MathLayout {
                     p.skip_row_spacing();
                     continue;
                 }
-                nodes.push(Node::Sym { text: format!("\\{name}"), font: MFont::Upright, class: Class::Ord, error: true });
+                let text = if name == "end" { format!("\\end{{{}}}", p.read_raw_group()) } else { format!("\\{name}") };
+                nodes.push(Node::Sym { text, font: MFont::Upright, class: Class::Ord, error: true });
             } else if c != '&' {
                 nodes.push(Node::Sym { text: c.to_string(), font: MFont::Upright, class: Class::Ord, error: true });
             }
@@ -102,7 +103,8 @@ pub fn strip_math_delims(text: &str) -> Option<&str> {
     for (a, b) in [("$$", "$$"), ("\\[", "\\]"), ("\\(", "\\)"), ("$", "$")] {
         if t.len() > a.len() + b.len() && t.starts_with(a) && t.ends_with(b) {
             let inner = &t[a.len()..t.len() - b.len()];
-            return (!inner.replace("\\$", "").contains(b)).then(|| inner.trim());
+            let inner = inner.trim();
+            return (!inner.is_empty() && !inner.replace("\\$", "").contains(b)).then_some(inner);
         }
     }
     None

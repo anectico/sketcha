@@ -23,6 +23,7 @@ impl Whiteboard {
             let d = self.doc_mut();
             d.pan = p.saved.pan;
             d.zoom = p.saved.zoom;
+            self.dirty = true;
         }
     }
 
