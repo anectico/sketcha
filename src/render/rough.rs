@@ -109,6 +109,44 @@ impl Rng {
     }
 }
 
+pub fn marker_outline(x0: f32, x1: f32, line_top: f32, line_h: f32, seed: u32) -> Vec<V2> {
+    let mut rng = Rng::new(seed.wrapping_mul(2654435761).wrapping_add(0x9e37_79b9));
+    let (y0, y1) = (line_top + line_h * 0.12, line_top + line_h * 0.9);
+    let h = y1 - y0;
+    let (pad, slant, wobble) = (h * 0.1, h * 0.22, h * 0.045);
+    let (l, r) = (x0 - pad, x1 + pad);
+    let mid = (y0 + y1) / 2.0;
+    let steps = ((r - l) / (h * 0.8)).ceil().max(1.0) as usize;
+    let along = |i: usize| i as f32 / steps as f32;
+    let mut pts = Vec::with_capacity(steps * 2 + 4);
+    for i in 0..=steps {
+        let x = l + slant / 2.0 + (r - l) * along(i);
+        pts.push(v2(x, y0 + rng.range(-wobble, wobble)));
+    }
+    pts.push(v2(r + rng.range(0.0, pad), mid + rng.range(-wobble, wobble)));
+    for i in (0..=steps).rev() {
+        let x = l - slant / 2.0 + (r - l) * along(i);
+        pts.push(v2(x, y1 + rng.range(-wobble, wobble)));
+    }
+    pts.push(v2(l - rng.range(0.0, pad), mid + rng.range(-wobble, wobble)));
+    chaikin_closed(chaikin_closed(pts))
+}
+
+fn chaikin_closed(pts: Vec<V2>) -> Vec<V2> {
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        out.push(a * 0.75 + b * 0.25);
+        out.push(a * 0.25 + b * 0.75);
+    }
+    out
+}
+
+pub fn marker_seed(x0: f32, line_top: f32) -> u32 {
+    (x0.round() as i32 as u32).wrapping_mul(73_856_093) ^ (line_top.round() as i32 as u32).wrapping_mul(19_349_663)
+}
+
 pub fn rough_line(out: &mut Vec<Seg>, a: V2, b: V2, roughness: f32, passes: u32, rng: &mut Rng) {
     let len = (b - a).len();
     if roughness <= 0.0 || len < 1.0 {

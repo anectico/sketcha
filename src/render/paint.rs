@@ -531,9 +531,33 @@ fn paint_text_lines(t: &TextPaint, alpha: f32, view: &View, window: &mut Window,
         let shaped = window.text_system().shape_line(SharedString::from(text), px(fs), &runs, None);
         let p = view.to_screen(t.origin + v2(0., i as f32 * line_h));
         let (at, h) = (point(px(p.x), px(p.y)), px(line_h * view.zoom));
-        let _ = shaped.paint_background(at, h, TextAlign::Left, None, window, cx);
+        let line_top = t.origin.y + i as f32 * line_h;
+        for (x0, x1, c) in highlight_spans(&runs, |byte| f32::from(shaped.x_for_index(byte)) / view.zoom) {
+            let outline = crate::render::rough::marker_outline(t.origin.x + x0, t.origin.x + x1, line_top, line_h, crate::render::rough::marker_seed(t.origin.x + x0, line_top));
+            let mut b = PathBuilder::fill();
+            b.add_polygon(&outline.iter().map(|p| spx(view, *p)).collect::<Vec<_>>(), true);
+            if let Ok(path) = b.build() {
+                window.paint_path(path, c);
+            }
+        }
         let _ = shaped.paint(at, h, TextAlign::Left, None, window, cx);
     }
+}
+
+fn highlight_spans(runs: &[TextRun], x_at: impl Fn(usize) -> f32) -> Vec<(f32, f32, Hsla)> {
+    let mut spans: Vec<(usize, usize, Hsla)> = Vec::new();
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        if let Some(bg) = run.background_color {
+            match spans.last_mut() {
+                Some(span) if span.1 == start && span.2 == bg => span.1 = end,
+                _ => spans.push((start, end, bg)),
+            }
+        }
+        start = end;
+    }
+    spans.into_iter().map(|(a, b, c)| (x_at(a), x_at(b), c)).collect()
 }
 
 fn paint_dashed_rect(r: Rect, view: &View, c: Hsla, window: &mut Window) {

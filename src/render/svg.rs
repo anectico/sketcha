@@ -118,20 +118,19 @@ impl Writer<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run(&mut self, text: &str, f: &Font, size: f32, x: f32, y: f32, color: u32, alpha: f32, bg: Option<(u32, f32, f32)>) -> f32 {
+    fn highlight_paths(&self, spans: &[(f32, f32, u32)], top: f32, h: f32) -> String {
+        let mut paths = String::new();
+        for (x0, x1, c) in spans {
+            let outline = crate::render::rough::marker_outline(*x0, *x1, top, h, crate::render::rough::marker_seed(*x0, top));
+            let d: Vec<String> = outline.iter().map(|p| format!("{:.1},{:.1}", p.x + self.o.x, p.y + self.o.y)).collect();
+            let _ = writeln!(paths, r#"<path d="M{}Z" fill="{}"/>"#, d.join(" L"), hex(*c));
+        }
+        paths
+    }
+
+    fn run(&mut self, text: &str, f: &Font, size: f32, x: f32, y: f32, color: u32, alpha: f32) -> f32 {
         let w = self.m.width(text, f, size);
         let (ox, oy) = (self.o.x, self.o.y);
-        if let Some((c, top, h)) = bg {
-            let _ = writeln!(
-                self.out,
-                r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" fill="{}"/>"#,
-                x + ox,
-                top + oy,
-                w,
-                h,
-                hex(c)
-            );
-        }
         if !text.trim().is_empty() {
             let attrs = self.font_attrs(f);
             let _ = writeln!(
@@ -167,6 +166,8 @@ impl Writer<'_> {
                 if code { Mark { color: colors[i], highlight: None, bold: m.bold } } else { m }
             };
             let top = origin.y + li as f32 * lh;
+            let line_start = self.out.len();
+            let mut spans: Vec<(f32, f32, u32)> = Vec::new();
             let mut x = origin.x;
             let mut i = 0;
             while i < chars.len() {
@@ -182,8 +183,17 @@ impl Writer<'_> {
                 }
                 let (asc, desc) = self.m.ascent_descent(&f, fs);
                 let baseline = top + lh / 2.0 + (asc - desc) / 2.0;
-                x += self.run(&text, &f, fs, x, baseline, m.color.unwrap_or(base), alpha, m.highlight.map(|h| (h, top, lh)));
+                let x0 = x;
+                x += self.run(&text, &f, fs, x, baseline, m.color.unwrap_or(base), alpha);
+                if let Some(c) = m.highlight {
+                    match spans.last_mut() {
+                        Some(span) if span.1 == x0 && span.2 == c => span.1 = x,
+                        _ => spans.push((x0, x, c)),
+                    }
+                }
             }
+            let paths = self.highlight_paths(&spans, top, lh);
+            self.out.insert_str(line_start, &paths);
         }
     }
 
@@ -194,14 +204,14 @@ impl Writer<'_> {
         let base = r.min.y + r.size().y / 2.0 + (asc - desc) / 2.0;
         let room = el.bounds().size().x.max(60.0) - 2.0;
         let label = self.fit_with_ellipsis(&el.text.to_string(), &f, FRAME_LABEL_FS, room);
-        self.run(&label, &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x6c6c80, el.style.opacity, None);
+        self.run(&label, &f, FRAME_LABEL_FS, r.min.x + 2.0, base, 0x6c6c80, el.style.opacity);
     }
 
     fn math(&mut self, l: &MathLayout, origin: V2, color: u32, alpha: f32) {
         for g in &l.glyphs {
             let f = math_font(g.font);
             let c = if g.error { 0xe03131 } else { color };
-            self.run(&g.text, &f, g.size, origin.x + g.x, origin.y + g.y, c, alpha, None);
+            self.run(&g.text, &f, g.size, origin.x + g.x, origin.y + g.y, c, alpha);
         }
         let o = self.o + origin;
         for (a, b) in &l.rules {
