@@ -1,7 +1,7 @@
 use super::*;
 
 impl Whiteboard {
-    fn close_menu_on_outside_click(
+    pub(crate) fn close_menu_on_outside_click(
         menu: Menu,
         cx: &mut Context<Self>,
     ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {

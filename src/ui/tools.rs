@@ -1,11 +1,32 @@
 use super::*;
 
+const TOOL_SIZE: f32 = 36.;
+const TOOL_GAP: f32 = 1.;
+const TOOL_SEPARATOR: f32 = 1. + 6. + TOOL_GAP;
+const TOOL_GROUP_STARTS: [usize; 4] = [2, 9, 13, 15];
+const ISLAND_CHROME: f32 = 2. * 4. + 2.;
+const EDGE_MARGIN: f32 = 16.;
+const TOOLBAR_CLEARANCE: f32 = 12.;
+const TOP_LEFT_WIDTH: f32 = 32. + ISLAND_CHROME;
+const TOP_RIGHT_CLOSED_WIDTH: f32 = 28. + ISLAND_CHROME;
+const TOP_RIGHT_OPEN_WIDTH: f32 = 340.;
+
+fn tool_separator() -> gpui::Div {
+    div().w(px(1.)).h(px(24.)).mx(px(3.)).bg(color(ISLAND_BORDER))
+}
+
+fn toolbar_width(shown: usize, with_more: bool) -> f32 {
+    let buttons = shown + usize::from(with_more);
+    let separators = TOOL_GROUP_STARTS.iter().filter(|&&i| i < shown).count() + usize::from(with_more && shown > 0);
+    ISLAND_CHROME + buttons as f32 * TOOL_SIZE + buttons.saturating_sub(1) as f32 * TOOL_GAP + separators as f32 * TOOL_SEPARATOR
+}
+
 impl Whiteboard {
     pub(crate) fn tool_button(&self, tool: Tool, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.tool == tool;
         div()
             .id(SharedString::from(format!("tool-{tool:?}")))
-            .size(px(36.))
+            .size(px(TOOL_SIZE))
             .rounded(px(8.))
             .relative()
             .flex()
@@ -22,6 +43,9 @@ impl Whiteboard {
                         return;
                     }
                     this.set_tool(tool);
+                    if this.menu == Some(Menu::Tools) {
+                        this.menu = None;
+                    }
                     window.focus(&this.focus, cx);
                     cx.notify();
                 }),
@@ -40,24 +64,90 @@ impl Whiteboard {
     }
 
     pub(crate) fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut row = island().flex().items_center().gap(px(1.));
-        for (i, tool) in Tool::ALL.into_iter().enumerate() {
-            if matches!(i, 2 | 9 | 13 | 15) {
-                row = row.child(div().w(px(1.)).h(px(24.)).mx(px(3.)).bg(color(ISLAND_BORDER)));
+        let (shown, inset_left, inset_right) = self.toolbar_layout();
+        let (visible, hidden) = Tool::ALL.split_at(shown);
+        let mut row = island().flex().items_center().gap(px(TOOL_GAP));
+        for (i, tool) in visible.iter().enumerate() {
+            if i > 0 && TOOL_GROUP_STARTS.contains(&i) {
+                row = row.child(tool_separator());
             }
-            row = row.child(self.tool_button(tool, cx));
+            row = row.child(self.tool_button(*tool, cx));
+        }
+        if !hidden.is_empty() {
+            if shown > 0 {
+                row = row.child(tool_separator());
+            }
+            row = row.child(self.more_tools(hidden, cx));
         }
         div()
             .absolute()
             .top(px(16.))
-            .left_0()
-            .right_0()
+            .left(px(inset_left))
+            .right(px(inset_right))
             .flex()
             .flex_col()
             .items_center()
             .gap(px(8.))
             .child(row)
-            .child(div().text_size(px(12.)).text_color(color(MUTED)).child(self.hint()))
+            .child(div().px(px(8.)).text_center().text_size(px(12.)).text_color(color(MUTED)).child(self.hint()))
+    }
+
+    fn toolbar_layout(&self) -> (usize, f32, f32) {
+        let right_island = if self.toolbar_open { TOP_RIGHT_OPEN_WIDTH } else { TOP_RIGHT_CLOSED_WIDTH };
+        let left = TOP_LEFT_WIDTH + EDGE_MARGIN + TOOLBAR_CLEARANCE;
+        let right = right_island + EDGE_MARGIN + TOOLBAR_CLEARANCE;
+        let all = Tool::ALL.len();
+        if toolbar_width(all, false) <= self.viewport.x - 2.0 * left.max(right) {
+            return (all, 0.0, 0.0);
+        }
+        let available = self.viewport.x - left - right;
+        if toolbar_width(all, false) <= available {
+            return (all, left, right);
+        }
+        let shown = (0..all).rev().find(|&n| toolbar_width(n, true) <= available).unwrap_or(0);
+        (shown, left, right)
+    }
+
+    fn more_tools(&self, hidden: &[Tool], cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.menu == Some(Menu::Tools);
+        let holds_active = hidden.contains(&self.tool);
+        let trigger = div()
+            .id("tools-more")
+            .size(px(TOOL_SIZE))
+            .rounded(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .when(open || holds_active, |d| d.bg(color(ACCENT_LIGHT)))
+            .when(!open && !holds_active, |d| d.hover(|d| d.bg(color(0xf1f0ff))))
+            .child(match (holds_active, open) {
+                (true, false) => icon(Icon::Tool(self.tool), 0x4a47b1, 18.),
+                (_, true) => icon(Icon::Up, TEXT, 18.),
+                (false, false) => icon(Icon::Down, TEXT, 18.),
+            })
+            .tooltip(tip(if open { "Hide tools" } else { "More tools" }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    if this.preview.is_some() {
+                        return;
+                    }
+                    this.menu = if this.menu == Some(Menu::Tools) { None } else { Some(Menu::Tools) };
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                }),
+            );
+        let mut wrap = div().relative().on_mouse_down_out(Self::close_menu_on_outside_click(Menu::Tools, cx)).child(trigger);
+        if open {
+            let mut list = island().flex().flex_col().gap(px(TOOL_GAP));
+            for tool in hidden {
+                list = list.child(self.tool_button(*tool, cx));
+            }
+            wrap = wrap.child(gpui::deferred(div().absolute().top(px(TOOL_SIZE + 10.)).right(px(-5.)).child(list)).with_priority(1));
+        }
+        wrap
     }
 
     pub(crate) fn hint(&self) -> &'static str {

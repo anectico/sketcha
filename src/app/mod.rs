@@ -164,6 +164,7 @@ pub enum Menu {
     File,
     Paper,
     Templates,
+    Tools,
 }
 
 pub struct Present {
