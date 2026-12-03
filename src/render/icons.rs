@@ -19,6 +19,7 @@ lucide!(
     "align-start-vertical",
     "align-vertical-distribute-center",
     "chevron-down",
+    "chevron-right",
     "chevron-up",
     "circle",
     "code-xml",
@@ -43,6 +44,7 @@ lucide!(
     "menu",
     "minus",
     "moon",
+    "palette",
     "mouse-pointer-2",
     "move-up-right",
     "pencil",
@@ -109,6 +111,7 @@ pub fn lucide_path(icon: Icon) -> Option<&'static str> {
         Icon::Layers => "layers",
         Icon::Menu => "menu",
         Icon::More => "ellipsis",
+        Icon::Collapse => "chevron-right",
         Icon::Link => "link",
         Icon::Download => "download",
         Icon::Align(0) => "align-start-vertical",
@@ -120,6 +123,7 @@ pub fn lucide_path(icon: Icon) -> Option<&'static str> {
         Icon::Distribute(true) => "align-horizontal-distribute-center",
         Icon::Distribute(false) => "align-vertical-distribute-center",
         Icon::Snap => "magnet",
+        Icon::Palette => "palette",
         Icon::Paper => "grid-3x3",
         Icon::Width(_) | Icon::Rough(_) | Icon::Fill(_) | Icon::Transparent | Icon::Sharp | Icon::Round | Icon::Arrowhead(_) => {
             return None;

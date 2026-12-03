@@ -19,19 +19,19 @@ impl Whiteboard {
             option_button(id, on).px(px(6.)).child(icon(ic, TEXT, 16.)).tooltip(tip(label))
         };
         let side = self.side;
-        let more = toggle("toolbar-more", self.toolbar_open, Icon::More, if self.toolbar_open { "Hide options" } else { "Board options" }.into()).on_click(cx.listener(|this, _, _, cx| {
+        let (more_icon, more_label) = if self.toolbar_open { (Icon::Collapse, "Hide options") } else { (Icon::More, "Board options") };
+        let more = toggle("toolbar-more", false, more_icon, more_label.into()).on_click(cx.listener(|this, _, _, cx| {
             this.toolbar_open = !this.toolbar_open;
             if this.menu == Some(Menu::Paper) {
                 this.menu = None;
             }
             cx.notify();
         }));
-        let row = island().flex().items_center().gap(px(2.)).child(more);
+        let row = island().flex().items_center().gap(px(2.));
         if !self.toolbar_open {
-            return div().absolute().top(px(16.)).right(px(16.)).child(row);
+            return div().absolute().top(px(16.)).right(px(16.)).child(row.child(more));
         }
         let row = row
-            .child(div().w(px(1.)).h(px(20.)).mx(px(3.)).bg(color(ISLAND_BORDER)))
             .child(
                 toggle("paper", self.menu == Some(Menu::Paper), Icon::Paper, format!("Background: {}", paper.label()))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -98,7 +98,9 @@ impl Whiteboard {
                         this.start_presenting(cx);
                         cx.notify();
                     })),
-            );
+            )
+            .child(div().w(px(1.)).h(px(20.)).mx(px(3.)).bg(color(ISLAND_BORDER)))
+            .child(more);
         let mut wrap = div()
             .absolute()
             .top(px(16.))
@@ -723,10 +725,35 @@ impl Whiteboard {
                         this.menu = None;
                         this.set_dark(!this.dark);
                         cx.notify();
-                    }))),
+                    })))
+                    .child(sep())
+                    .child(self.panel_mode_picker(cx)),
             );
         }
         wrap
+    }
+
+    fn panel_mode_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(4.))
+            .pb(px(2.))
+            .child(div().px(px(6.)).py(px(4.)).text_size(px(11.)).text_color(color(MUTED)).child("Style panel"));
+        for mode in PanelMode::ALL {
+            list = list.child(
+                option_button(format!("panel-mode-{}", mode.code()), self.panel_mode == mode)
+                    .justify_start()
+                    .px(px(10.))
+                    .child(mode.label())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_panel_mode(mode);
+                        cx.notify();
+                    })),
+            );
+        }
+        list
     }
 
     pub(crate) fn toast_view(&self) -> Option<impl IntoElement> {

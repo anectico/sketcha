@@ -40,6 +40,13 @@ pub struct Saved {
     pub active: usize,
     #[serde(default)]
     pub dark: Option<bool>,
+    #[serde(default, deserialize_with = "lenient_u8")]
+    pub panel: Option<u8>,
+}
+
+fn lenient_u8<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(v.as_u64().and_then(|n| u8::try_from(n).ok()))
 }
 
 #[derive(Serialize)]
@@ -47,6 +54,7 @@ struct SavedRef<'a> {
     boards: &'a [Doc],
     active: usize,
     dark: Option<bool>,
+    panel: u8,
 }
 
 async fn read_saved() -> Result<Option<String>, ()> {
@@ -132,11 +140,11 @@ pub async fn load() -> Option<Saved> {
     })
 }
 
-pub fn serialize(boards: &[Doc], active: usize, dark: bool) -> Option<String> {
+pub fn serialize(boards: &[Doc], active: usize, dark: bool, panel: u8) -> Option<String> {
     if SAVE_GATE.get() == SaveGate::Closed {
         return None;
     }
-    serde_json::to_string(&SavedRef { boards, active, dark: Some(dark) }).ok()
+    serde_json::to_string(&SavedRef { boards, active, dark: Some(dark), panel }).ok()
 }
 
 pub fn file_id(url: &str) -> String {

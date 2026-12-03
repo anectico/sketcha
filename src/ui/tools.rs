@@ -124,7 +124,77 @@ impl Whiteboard {
         })
     }
 
-    pub(crate) fn properties(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(crate) fn properties(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.panel_behind_icon() && self.panel_open.is_none() {
+            return None;
+        }
+        let panel = self.properties_panel(cx)?;
+        match &self.panel_open {
+            Some(open) if self.panel_mode == PanelMode::IconFloating => Some(
+                gpui::deferred(
+                    gpui::anchored()
+                        .position(gpui::point(px(open.at.x), px(open.at.y)))
+                        .snap_to_window_with_margin(px(12.))
+                        .child(panel),
+                )
+                .with_priority(1)
+                .into_any_element(),
+            ),
+            _ => Some(panel.absolute().top(px(108.)).left(px(16.)).into_any_element()),
+        }
+    }
+
+    pub(crate) fn panel_trigger(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.panel_behind_icon() || self.preview.is_some() || self.present.is_some() || !matches!(self.drag, Drag::None) {
+            return None;
+        }
+        let view = self.view();
+        let bounds = self.selected.iter().filter_map(|id| self.get(*id)).map(|e| e.bounds()).reduce(|a, b| a.union(&b))?;
+        let pad = self.selection_pad();
+        let (top_right, bottom) = (view.to_screen(v2(bounds.max.x + pad, bounds.min.y - pad)), view.to_screen(v2(0., bounds.max.y + pad)).y);
+        let size = 30.0;
+        let x = (top_right.x + 10.0).clamp(8.0, (self.viewport.x - size - 8.0).max(8.0));
+        let y = top_right.y.clamp(8.0, (self.viewport.y - size - 8.0).max(8.0));
+        if bottom < 0.0 || top_right.y > self.viewport.y {
+            return None;
+        }
+        let open = self.panel_open.is_some();
+        Some(
+            div()
+                .id("panel-trigger")
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .size(px(size))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(color(if open { ACCENT_LIGHT } else { 0xffffff }))
+                .border_1()
+                .border_color(color(if open { ACCENT } else { ISLAND_BORDER }))
+                .shadow_md()
+                .occlude()
+                .hover(|d| d.bg(color(ACCENT_LIGHT)))
+                .child(icon(Icon::Palette, TEXT, 16.))
+                .tooltip(tip(if open { "Hide style and actions" } else { "Style and actions" }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.panel_open = match this.panel_open {
+                            Some(_) => None,
+                            None => Some(PanelOpen { for_ids: this.selected.clone(), at: v2(x + size + 8.0, y) }),
+                        };
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }),
+                ),
+        )
+    }
+
+    fn properties_panel(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let editing_element = self.editing_shape_is(|_| true);
         let editing_text = self.editing_shape_is(|s| s != Shape::Frame);
         let shapes: Vec<Shape> = if !self.selected.is_empty() {
@@ -145,10 +215,7 @@ impl Whiteboard {
 
         let mut panel = island()
             .id("props")
-            .absolute()
-            .top(px(108.))
-            .left(px(16.))
-            .w(px(212.))
+            .w(px(216.))
             .max_h(px((self.viewport.y - 200.0).max(200.0)))
             .overflow_y_scroll()
             .p(px(12.))
@@ -160,7 +227,7 @@ impl Whiteboard {
             let mut row = div().flex().gap(px(4.));
             for (label, partial) in [("Partial", true), ("Whole", false)] {
                 row = row.child(
-                    option_button(format!("er-{label}"), self.eraser_partial == partial)
+                    option_button(format!("er-{label}"), self.eraser_partial == partial).flex_1()
                         .px(px(10.))
                         .child(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -193,9 +260,9 @@ impl Whiteboard {
         }
 
         let can_mark = self.editing_marks() || !self.selected.is_empty();
-        if text_ctx && can_mark {
+        if text_ctx && can_mark && !code_only {
             let mut hl_row = div().flex().gap(px(4.));
-            for c in HIGHLIGHTS.into_iter().filter(|_| !code_only) {
+            for c in HIGHLIGHTS {
                 let active = mark.map_or(c.is_none(), |m| m.highlight == c);
                 hl_row = hl_row.child(swatch(format!("hl-{c:?}"), c, active).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -204,25 +271,19 @@ impl Whiteboard {
                     },
                 )));
             }
-            let bold = mark.is_some_and(|m| m.bold);
-            hl_row = hl_row.child(
-                option_button("bold", bold)
-                    .font_weight(FontWeight::BOLD)
-                    .child("B")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let on = !this.shown_mark().is_some_and(|m| m.bold);
-                        this.apply_mark(|m| m.bold = on);
-                        cx.notify();
-                    })),
-            );
-            panel = panel.child(section(if code_only { "Bold" } else { "Highlight · Bold" }).child(hl_row));
+            panel = panel.child(section("Highlight").child(hl_row));
         }
 
         if text_ctx {
+            let nearest = FONT_SIZES
+                .iter()
+                .map(|(_, f)| *f)
+                .min_by(|a, b| (a - st.font_size).abs().total_cmp(&(b - st.font_size).abs()))
+                .unwrap_or(st.font_size);
             let mut f_row = div().flex().gap(px(4.));
             for (label, fsz) in FONT_SIZES {
                 f_row = f_row.child(
-                    option_button(format!("font-{label}"), st.font_size == fsz).child(label).on_click(
+                    option_button(format!("font-{label}"), nearest == fsz).flex_1().child(label).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.apply_style(|s| s.font_size = fsz);
                             cx.notify();
@@ -230,14 +291,29 @@ impl Whiteboard {
                     ),
                 );
             }
-            panel = panel.child(section("Font size").child(f_row));
+            if can_mark {
+                let bold = mark.is_some_and(|m| m.bold);
+                f_row = f_row.child(div().w(px(1.)).h(px(18.)).mx(px(2.)).my_auto().bg(color(ISLAND_BORDER))).child(
+                    option_button("bold", bold)
+                        .flex_1()
+                        .font_weight(FontWeight::BOLD)
+                        .child("B")
+                        .tooltip(tip("Bold"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let on = !this.shown_mark().is_some_and(|m| m.bold);
+                            this.apply_mark(|m| m.bold = on);
+                            cx.notify();
+                        })),
+                );
+            }
+            panel = panel.child(section(if can_mark { "Font size · Bold" } else { "Font size" }).child(f_row));
         }
 
         if math_ctx && !text_ctx {
             let mut f_row = div().flex().gap(px(4.));
             for (label, fsz) in [("S", 20.0f32), ("M", 28.0), ("L", 36.0), ("XL", 48.0)] {
                 f_row = f_row.child(
-                    option_button(format!("mfont-{label}"), st.font_size == fsz).child(label).on_click(
+                    option_button(format!("mfont-{label}"), st.font_size == fsz).flex_1().child(label).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.apply_style(|s| s.font_size = fsz);
                             cx.notify();
@@ -309,7 +385,7 @@ impl Whiteboard {
             let mut fs_row = div().flex().gap(px(4.));
             for fs in [FillStyle::Hachure, FillStyle::CrossHatch, FillStyle::Solid] {
                 fs_row = fs_row.child(
-                    option_button(format!("fs-{fs:?}"), st.fill_style == fs)
+                    option_button(format!("fs-{fs:?}"), st.fill_style == fs).flex_1()
                         .child(icon(Icon::Fill(fs), TEXT, 16.))
                         .tooltip(tip(match fs {
                             FillStyle::Hachure => "Hatched",
@@ -329,7 +405,7 @@ impl Whiteboard {
             let mut w_row = div().flex().gap(px(4.));
             for w in [1.0f32, 2.0, 4.0] {
                 w_row = w_row.child(
-                    option_button(format!("w-{w}"), st.width == w)
+                    option_button(format!("w-{w}"), st.width == w).flex_1()
                         .child(icon(Icon::Width(w), TEXT, 18.))
                         .tooltip(tip(if w < 1.5 { "Thin" } else if w < 3.0 { "Medium" } else { "Bold" }))
                         .on_click(
@@ -346,7 +422,7 @@ impl Whiteboard {
             let mut r_row = div().flex().gap(px(4.));
             for r in [0.0f32, 1.0, 2.0] {
                 r_row = r_row.child(
-                    option_button(format!("r-{r}"), st.roughness == r)
+                    option_button(format!("r-{r}"), st.roughness == r).flex_1()
                         .child(icon(Icon::Rough(r), TEXT, 18.))
                         .tooltip(tip(if r < 0.5 { "Neat" } else if r < 1.5 { "Sketchy" } else { "Very sketchy" }))
                         .on_click(
@@ -363,13 +439,13 @@ impl Whiteboard {
             let row = div()
                 .flex()
                 .gap(px(4.))
-                .child(option_button("sharp", !st.rounded).child(icon(Icon::Sharp, TEXT, 16.)).tooltip(tip("Sharp corners")).on_click(cx.listener(
+                .child(option_button("sharp", !st.rounded).flex_1().child(icon(Icon::Sharp, TEXT, 16.)).tooltip(tip("Sharp corners")).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.apply_style(|s| s.rounded = false);
                         cx.notify();
                     },
                 )))
-                .child(option_button("round", st.rounded).child(icon(Icon::Round, TEXT, 16.)).tooltip(tip("Rounded corners")).on_click(cx.listener(
+                .child(option_button("round", st.rounded).flex_1().child(icon(Icon::Round, TEXT, 16.)).tooltip(tip("Rounded corners")).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.apply_style(|s| s.rounded = true);
                         cx.notify();
@@ -381,7 +457,7 @@ impl Whiteboard {
             let mut row = div().flex().gap(px(4.));
             for (i, a) in [0.5f32, 0.8, 1.3].into_iter().enumerate() {
                 row = row.child(
-                    option_button(format!("ah-{i}"), (st.arrowhead - a).abs() < 0.01)
+                    option_button(format!("ah-{i}"), (st.arrowhead - a).abs() < 0.01).flex_1()
                         .child(icon(Icon::Arrowhead(a), TEXT, 18.))
                         .tooltip(tip(["Small arrowhead", "Medium arrowhead", "Large arrowhead"][i]))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -424,49 +500,48 @@ impl Whiteboard {
         if !self.selected.is_empty() && !editing_element {
             let grouped = self.selection_grouped();
             let any_group = self.selected.iter().filter_map(|id| self.get(*id)).any(|e| e.group.is_some());
-            let act = |id: &'static str, label: &'static str| option_button(id, false).px(px(8.)).child(label);
-            let mut extra = div().flex().flex_wrap().gap(px(4.));
+            let act = |id: &'static str, label: &'static str| option_button(id, false).w(px(92.)).child(label);
+            let mut grid = div().flex().flex_wrap().gap(px(4.));
+            grid = grid
+                .child(act("act-front", "To front").on_click(cx.listener(|this, _, _, cx| {
+                    this.reorder(true);
+                    cx.notify();
+                })))
+                .child(act("act-back", "To back").on_click(cx.listener(|this, _, _, cx| {
+                    this.reorder(false);
+                    cx.notify();
+                })))
+                .child(act("act-dup", "Duplicate").on_click(cx.listener(|this, _, _, cx| {
+                    this.duplicate(this.selected_elements(), v2(12., 12.), true);
+                    cx.notify();
+                })))
+                .child(act("act-lib", "+ Library").tooltip(tip("Save to your library")).on_click(cx.listener(|this, _, _, cx| {
+                    this.add_to_library(cx);
+                    cx.notify();
+                })));
             if self.selected.len() >= 2 && !grouped {
-                extra = extra.child(act("act-group", "Group ⌘G").on_click(cx.listener(|this, _, _, cx| {
+                grid = grid.child(act("act-group", "Group").tooltip(tip("Group  ⌘G")).on_click(cx.listener(|this, _, _, cx| {
                     this.group_selected();
                     cx.notify();
                 })));
             }
             if any_group {
-                extra = extra.child(act("act-ungroup", "Ungroup ⌘⇧G").on_click(cx.listener(|this, _, _, cx| {
+                grid = grid.child(act("act-ungroup", "Ungroup").tooltip(tip("Ungroup  ⌘⇧G")).on_click(cx.listener(|this, _, _, cx| {
                     this.ungroup_selected();
                     cx.notify();
                 })));
             }
-            extra = extra.child(act("act-lib", "+ Library").on_click(cx.listener(|this, _, _, cx| {
-                this.add_to_library(cx);
-                cx.notify();
-            })));
-            panel = panel.child(extra);
-            panel = panel.child(
-                section("Actions").child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(4.))
-                        .child(act("act-front", "Front").on_click(cx.listener(|this, _, _, cx| {
-                            this.reorder(true);
-                            cx.notify();
-                        })))
-                        .child(act("act-back", "Back").on_click(cx.listener(|this, _, _, cx| {
-                            this.reorder(false);
-                            cx.notify();
-                        })))
-                        .child(act("act-dup", "Duplicate").on_click(cx.listener(|this, _, _, cx| {
-                            this.duplicate(this.selected_elements(), v2(12., 12.), true);
-                            cx.notify();
-                        })))
-                        .child(act("act-del", "Delete").on_click(cx.listener(|this, _, _, cx| {
-                            this.delete_selected();
-                            cx.notify();
-                        }))),
-                ),
+            grid = grid.child(
+                act("act-del", "Delete")
+                    .flex_grow(1.)
+                    .text_color(color(0xe03131))
+                    .tooltip(tip("Delete  ⌫"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.delete_selected();
+                        cx.notify();
+                    })),
             );
+            panel = panel.child(section("Actions").child(grid));
         }
         Some(panel)
     }

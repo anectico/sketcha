@@ -303,17 +303,25 @@ fn option_button(id: impl Into<SharedString>, active: bool) -> gpui::Stateful<gp
 fn swatch(id: String, c: Option<u32>, active: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(SharedString::from(id))
-        .size(px(22.))
-        .rounded(px(5.))
+        .size(px(28.))
+        .p(px(2.))
+        .rounded(px(8.))
+        .border_2()
+        .border_color(if active { color(ACCENT) } else { gpui::transparent_black() })
         .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(c.map(|c| ink_a(c, 1.0)).unwrap_or(color(0xffffff)))
-        .border_color(color(if active { ACCENT } else { 0xdedee6 }))
-        .when(active, |d| d.border_2())
-        .when(!active, |d| d.border_1())
-        .when(c.is_none(), |d| d.child(icon(Icon::Transparent, 0, 14.)))
+        .hover(|d| d.bg(color(ACCENT_LIGHT)))
+        .child(
+            div()
+                .size_full()
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(c.map(|c| ink_a(c, 1.0)).unwrap_or(color(0xffffff)))
+                .border_1()
+                .border_color(color(0xdedee6))
+                .when(c.is_none(), |d| d.child(icon(Icon::Transparent, 0, 14.))),
+        )
 }
 
 impl Whiteboard {
@@ -700,6 +708,7 @@ impl Render for Whiteboard {
         self.viewport = v2(f32::from(vs.width), f32::from(vs.height));
         self.refit_slide(cx);
         self.measure(window);
+        self.sync_panel_open();
         let frame = self.build_frame();
         if !self.want_images.is_empty() {
             let ids = std::mem::take(&mut self.want_images);
@@ -799,6 +808,7 @@ impl Render for Whiteboard {
         let chrome = chrome
             .child(self.toolbar(cx))
             .when(!previewing, |d| d.children(self.properties(cx)))
+            .children(self.panel_trigger(cx))
             .children(self.side_panel(cx))
             .child(self.top_right(cx))
             .child(self.bottom_left(cx))

@@ -50,6 +50,12 @@ impl Whiteboard {
             cx.notify();
             return;
         }
+        if key == "escape" && self.panel_open.is_some() && self.editing.is_none() {
+            self.panel_open = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
 
         if let Some(ed) = &self.editing {
             if self.live_composition().is_some() {

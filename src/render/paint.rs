@@ -781,10 +781,12 @@ pub enum Icon {
     Layers,
     Menu,
     More,
+    Collapse,
     Align(u8),
     Distribute(bool),
     Snap,
     Paper,
+    Palette,
     Link,
     Download,
 }

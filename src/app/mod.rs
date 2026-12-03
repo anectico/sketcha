@@ -118,6 +118,47 @@ pub enum Side {
     History,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum PanelMode {
+    #[default]
+    Docked,
+    IconDocked,
+    IconFloating,
+}
+
+impl PanelMode {
+    pub const ALL: [PanelMode; 3] = [PanelMode::Docked, PanelMode::IconDocked, PanelMode::IconFloating];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PanelMode::Docked => "Always on the left",
+            PanelMode::IconDocked => "Icon, opens on the left",
+            PanelMode::IconFloating => "Icon, opens next to it",
+        }
+    }
+
+    pub fn code(self) -> u8 {
+        match self {
+            PanelMode::Docked => 0,
+            PanelMode::IconDocked => 1,
+            PanelMode::IconFloating => 2,
+        }
+    }
+
+    pub fn from_code(code: Option<u8>) -> Self {
+        match code {
+            Some(1) => PanelMode::IconDocked,
+            Some(2) => PanelMode::IconFloating,
+            _ => PanelMode::Docked,
+        }
+    }
+}
+
+pub struct PanelOpen {
+    pub for_ids: Vec<u64>,
+    pub at: V2,
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Menu {
     File,
@@ -190,6 +231,8 @@ pub struct Whiteboard {
     pub guides: Vec<(V2, V2)>,
     pub snap: bool,
     pub dark: bool,
+    pub panel_mode: PanelMode,
+    pub panel_open: Option<PanelOpen>,
     pub present: Option<Present>,
     anim_seq: u64,
     pub history: Vec<Version>,
@@ -237,6 +280,7 @@ impl Whiteboard {
             let templates = storage::load_templates().await;
             let loaded = this.update(cx, |this, cx| {
                 let mut dark = None;
+                let mut panel = None;
                 this.cancel_drag();
                 this.end_preview();
                 this.stop_presenting();
@@ -247,6 +291,7 @@ impl Whiteboard {
                         this.active = s.active.min(s.boards.len() - 1);
                         this.boards = s.boards;
                         dark = s.dark;
+                        panel = s.panel;
                     }
                     None => {
                         this.boards = vec![crate::content::demo::welcome_board()];
@@ -255,6 +300,7 @@ impl Whiteboard {
                     }
                 }
                 this.set_dark(dark.unwrap_or_else(web::system_dark));
+                this.panel_mode = PanelMode::from_code(panel);
                 this.library = library;
                 this.templates = templates;
                 let now = web::now_ms();
@@ -295,7 +341,7 @@ impl Whiteboard {
                         this.dirty_since = None;
                         cx.notify();
                         this.saving = true;
-                        Some(storage::serialize(&this.boards, this.active, this.dark))
+                        Some(storage::serialize(&this.boards, this.active, this.dark, this.panel_mode.code()))
                     } else {
                         None
                     }
@@ -367,6 +413,8 @@ impl Whiteboard {
             guides: Vec::new(),
             snap: true,
             dark: false,
+            panel_mode: PanelMode::Docked,
+            panel_open: None,
             present: None,
             anim_seq: 0,
             history: Vec::new(),
@@ -404,6 +452,25 @@ impl Whiteboard {
 
     pub fn doc_mut(&mut self) -> &mut Doc {
         &mut self.boards[self.active]
+    }
+
+    pub fn set_panel_mode(&mut self, mode: PanelMode) {
+        self.panel_mode = mode;
+        self.panel_open = None;
+        self.dirty = true;
+    }
+
+    pub(crate) fn sync_panel_open(&mut self) {
+        let matches = self.panel_open.as_ref().is_some_and(|o| {
+            o.for_ids.len() == self.selected.len() && o.for_ids.iter().all(|id| self.selected.contains(id))
+        });
+        if !matches {
+            self.panel_open = None;
+        }
+    }
+
+    pub(crate) fn panel_behind_icon(&self) -> bool {
+        self.panel_mode != PanelMode::Docked && !self.selected.is_empty()
     }
 
     pub fn view(&self) -> View {
