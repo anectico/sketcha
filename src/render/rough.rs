@@ -110,36 +110,83 @@ impl Rng {
 }
 
 pub fn rough_line(out: &mut Vec<Seg>, a: V2, b: V2, roughness: f32, passes: u32, rng: &mut Rng) {
-    let mut detail = Vec::new();
-    rough_line_split(out, &mut detail, a, b, roughness, passes, rng);
-    out.append(&mut detail);
-}
-
-fn rough_line_split(out: &mut Vec<Seg>, detail: &mut Vec<Seg>, a: V2, b: V2, roughness: f32, passes: u32, rng: &mut Rng) {
     let len = (b - a).len();
     if roughness <= 0.0 || len < 1.0 {
         out.push(Seg::Move(a));
         out.push(Seg::Line(b));
         return;
     }
-    let offset = roughness * (len / 40.0).clamp(0.3, 1.6);
-    let normal = (b - a).perp().norm();
+    let offset = endpoint_jitter(roughness, len);
     for pass in 0..passes {
         let o = if pass == 0 { offset } else { offset * 1.4 };
         let s = a + rng.jitter(o);
         let e = b + rng.jitter(o);
-        let bow = rng.range(-1.0, 1.0) * roughness * (0.6 + len * 0.012);
-        let ctrl = s.lerp(e, rng.range(0.4, 0.6)) + normal * bow;
-        let target = if pass == 0 { &mut *out } else { &mut *detail };
-        target.push(Seg::Move(s));
-        target.push(Seg::Quad { ctrl, to: e });
+        bowed(out, s, e, roughness, rng);
     }
 }
 
-fn rough_polygon(out: &mut Vec<Seg>, detail: &mut Vec<Seg>, pts: &[V2], roughness: f32, rng: &mut Rng) {
-    for i in 0..pts.len() {
-        rough_line_split(out, detail, pts[i], pts[(i + 1) % pts.len()], roughness, 2, rng);
+fn endpoint_jitter(roughness: f32, len: f32) -> f32 {
+    if roughness <= 0.0 || len < 1.0 { 0.0 } else { roughness * (len / 40.0).clamp(0.3, 1.6) }
+}
+
+type Curve = (V2, V2, V2);
+
+fn bowed(out: &mut Vec<Seg>, s: V2, e: V2, roughness: f32, rng: &mut Rng) -> Curve {
+    let len = (e - s).len();
+    out.push(Seg::Move(s));
+    if roughness <= 0.0 || len < 1.0 {
+        out.push(Seg::Line(e));
+        return (s, s.lerp(e, 0.5), e);
     }
+    let bow = rng.range(-1.0, 1.0) * roughness * (0.6 + len * 0.012);
+    let ctrl = s.lerp(e, rng.range(0.4, 0.6)) + (e - s).perp().norm() * bow;
+    out.push(Seg::Quad { ctrl, to: e });
+    (s, ctrl, e)
+}
+
+fn sketch_path(strokes: [&mut Vec<Seg>; 2], pts: &[V2], closed: bool, roughness: f32, rng: &mut Rng) -> [Vec<Curve>; 2] {
+    let n = pts.len();
+    let mut curves = [Vec::new(), Vec::new()];
+    if n == 0 {
+        return curves;
+    }
+    let edges: Vec<(usize, usize)> = match (n, closed) {
+        (1, _) => vec![(0, 0)],
+        (_, true) => (0..n).map(|i| (i, (i + 1) % n)).collect(),
+        (_, false) => (0..n - 1).map(|i| (i, i + 1)).collect(),
+    };
+    let mut reach = vec![f32::MAX; n];
+    for &(a, b) in &edges {
+        let len = (pts[b] - pts[a]).len();
+        reach[a] = reach[a].min(len);
+        reach[b] = reach[b].min(len);
+    }
+    let passes = if roughness > 0.0 { 2 } else { 1 };
+    for (pass, out) in strokes.into_iter().enumerate().take(passes) {
+        let gain = if pass == 0 { 1.0 } else { 1.4 };
+        let verts: Vec<V2> = pts.iter().zip(&reach).map(|(p, len)| *p + rng.jitter(endpoint_jitter(roughness, *len) * gain)).collect();
+        curves[pass] = edges.iter().map(|&(a, b)| bowed(out, verts[a], verts[b], roughness, rng)).collect();
+    }
+    curves
+}
+
+fn curve_at((s, c, e): Curve, t: f32) -> V2 {
+    let u = 1.0 - t;
+    s * (u * u) + c * (2.0 * u * t) + e * (t * t)
+}
+
+fn crossing(curve: Curve, target: f32, axis: fn(V2) -> f32) -> V2 {
+    let f = |t: f32| axis(curve_at(curve, t)) - target;
+    let (f0, f1) = (f(0.0), f(1.0));
+    if f0.signum() == f1.signum() {
+        return if f0.abs() < f1.abs() { curve.0 } else { curve.2 };
+    }
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        if f(mid).signum() == f0.signum() { lo = mid } else { hi = mid }
+    }
+    curve_at(curve, (lo + hi) * 0.5)
 }
 
 fn rough_rounded_rect(strokes: [&mut Vec<Seg>; 2], min: V2, max: V2, r: f32, roughness: f32, rng: &mut Rng) {
@@ -149,18 +196,19 @@ fn rough_rounded_rect(strokes: [&mut Vec<Seg>; 2], min: V2, max: V2, r: f32, rou
         (v2(max.x - r, max.y - r), 0.0),
         (v2(min.x + r, max.y - r), FRAC_PI_2),
     ];
+    let on_arc = |c: V2, a: f32| c + v2(a.cos(), a.sin()) * r;
     for (pass, out) in strokes.into_iter().enumerate() {
         let j = roughness * (0.6 + pass as f32 * 0.5);
-        for (i, (c, start)) in corners.iter().enumerate() {
-            let p = |a: f32| *c + v2(a.cos(), a.sin()) * r;
-            let a0 = p(*start);
-            let a1 = p(start + FRAC_PI_2);
-            let ctrl = *c + v2((start + FRAC_PI_2 * 0.5).cos(), (start + FRAC_PI_2 * 0.5).sin()) * (r * 1.414);
-            out.push(Seg::Move(a0 + rng.jitter(j * 0.5)));
-            out.push(Seg::Quad { ctrl: ctrl + rng.jitter(j), to: a1 + rng.jitter(j * 0.5) });
-            let (nc, ns) = corners[(i + 1) % 4];
-            let next = nc + v2(ns.cos(), ns.sin()) * r;
-            rough_line(out, a1, next, roughness, 1, rng);
+        let ends: Vec<(V2, V2)> = corners
+            .iter()
+            .map(|&(c, start)| (on_arc(c, start) + rng.jitter(j * 0.5), on_arc(c, start + FRAC_PI_2) + rng.jitter(j * 0.5)))
+            .collect();
+        for (i, &(c, start)) in corners.iter().enumerate() {
+            let (a0, a1) = ends[i];
+            let ctrl = c + v2((start + FRAC_PI_2 * 0.5).cos(), (start + FRAC_PI_2 * 0.5).sin()) * (r * 1.414);
+            out.push(Seg::Move(a0));
+            out.push(Seg::Quad { ctrl: ctrl + rng.jitter(j), to: a1 });
+            bowed(out, a1, ends[(i + 1) % 4].0, roughness, rng);
         }
     }
 }
@@ -341,19 +389,19 @@ pub fn generate(el: &Element) -> Drawable {
             rough_rounded_rect([&mut d.stroke, &mut d.stroke_detail], b.min, b.max, el.corner_radius(), r, &mut rng)
         }
         Shape::Rectangle | Shape::Diamond => {
-            rough_polygon(&mut d.stroke, &mut d.stroke_detail, &el.polygon().unwrap(), r, &mut rng);
+            sketch_path([&mut d.stroke, &mut d.stroke_detail], &el.polygon().unwrap(), true, r, &mut rng);
         }
         Shape::Ellipse => rough_ellipse([&mut d.stroke, &mut d.stroke_detail], b.center(), b.size() * 0.5, r, &mut rng),
         Shape::Line | Shape::Arrow => {
-            if let [only] = el.points[..] {
-                rough_line_split(&mut d.stroke, &mut d.stroke_detail, only, only, r, 2, &mut rng);
-            }
-            for seg in el.points.windows(2) {
-                rough_line_split(&mut d.stroke, &mut d.stroke_detail, seg[0], seg[1], r, 2, &mut rng);
-            }
+            let shaft = sketch_path([&mut d.stroke, &mut d.stroke_detail], &el.points, false, r, &mut rng);
             if let Some((tail, tip, len)) = arrow_tip(el).filter(|_| el.shape == Shape::Arrow) {
-                for wing in arrowhead(tip, tail, len, el.style.width, el.style.arrowhead) {
-                    rough_line_split(&mut d.stroke, &mut d.stroke_detail, tip, wing, r * 0.5, 2, &mut rng);
+                let wings = arrowhead(tip, tail, len, el.style.width, el.style.arrowhead);
+                for (curves, out) in shaft.iter().zip([&mut d.stroke, &mut d.stroke_detail]) {
+                    let Some(&(_, _, drawn_tip)) = curves.last() else { continue };
+                    for wing in wings {
+                        let spread = endpoint_jitter(r * 0.5, (wing - tip).len());
+                        bowed(out, drawn_tip, wing + (drawn_tip - tip) + rng.jitter(spread), r * 0.5, &mut rng);
+                    }
                 }
             }
         }
@@ -375,16 +423,17 @@ pub fn generate(el: &Element) -> Drawable {
         }
         Shape::Table => {
             let t = el.table.as_ref().unwrap();
-            rough_polygon(&mut d.stroke, &mut d.stroke_detail, &b.corners(), r, &mut rng);
+            let [border, _] = sketch_path([&mut d.stroke, &mut d.stroke_detail], &b.corners(), true, r, &mut rng);
+            let [top, right, bottom, left] = border[..] else { unreachable!() };
             let mut y = b.min.y;
             for h in &t.rows[..t.rows.len() - 1] {
                 y += h;
-                rough_line(&mut d.stroke, v2(b.min.x, y), v2(b.max.x, y), r * 0.5, 1, &mut rng);
+                bowed(&mut d.stroke, crossing(left, y, |p| p.y), crossing(right, y, |p| p.y), r * 0.5, &mut rng);
             }
             let mut x = b.min.x;
             for w in &t.cols[..t.cols.len() - 1] {
                 x += w;
-                rough_line(&mut d.stroke, v2(x, b.min.y), v2(x, b.max.y), r * 0.5, 1, &mut rng);
+                bowed(&mut d.stroke, crossing(top, x, |p| p.x), crossing(bottom, x, |p| p.x), r * 0.5, &mut rng);
             }
             d.stroke_width = el.style.width.min(2.0);
         }
