@@ -34,8 +34,18 @@ impl Whiteboard {
             cx.notify();
             return;
         }
+        if self.incoming_template.is_some() {
+            match key {
+                "escape" => self.incoming_template = None,
+                "enter" => self.accept_incoming_template(cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "escape" && self.menu.is_some() {
-            self.menu = None;
+            self.close_menu();
             cx.stop_propagation();
             cx.notify();
             return;
@@ -47,7 +57,7 @@ impl Whiteboard {
             }
             let target = ed.target;
             let is_code = matches!(target, Target::Text(id) if self.get(id).is_some_and(|e| e.shape == Shape::Code));
-            let is_name = matches!(target, Target::BoardName(_) | Target::LayerName(_))
+            let is_name = target.is_name()
                 || matches!(target, Target::Text(id) if self.get(id).is_some_and(|e| e.shape == Shape::Frame));
             match key {
                 "escape" => self.end_text_editing(),

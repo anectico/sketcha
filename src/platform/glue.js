@@ -197,6 +197,21 @@ export function pick_images() {
   input.addEventListener('cancel', () => input.remove());
   input.click();
 }
+const TEMPLATE_HASH = '#template=';
+function takeTemplateHash() {
+  const h = location.hash;
+  if (!h.startsWith(TEMPLATE_HASH)) return;
+  let payload = h.slice(TEMPLATE_HASH.length);
+  try { payload = decodeURIComponent(payload); } catch (e) {}
+  INBOX.push({ t: 'tpl', s: payload });
+  try { history.replaceState(null, '', location.href.split('#')[0]); } catch (e) {}
+}
+export function page_url() { return location.href.split('#')[0]; }
+export async function copy_text(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+  try { window.prompt('Copy this link:', text); } catch (e) {}
+  return false;
+}
 export function inbox_take() {
   if (!INBOX.length) return null;
   return JSON.stringify(INBOX.splice(0));
@@ -212,6 +227,8 @@ function pinchState() {
 export function install() {
   if (window.__exInstalled) return;
   window.__exInstalled = true;
+  takeTemplateHash();
+  window.addEventListener('hashchange', takeTemplateHash);
   const opt = { capture: true, passive: true };
   const onPointer = (e) => {
     if (e.pointerType === 'touch') {

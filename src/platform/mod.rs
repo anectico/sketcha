@@ -10,6 +10,7 @@ pub enum Inbox {
     Image { key: u32, x: f32, y: f32 },
     Error(String),
     Board(String),
+    TemplateLink(String),
 }
 
 thread_local! {

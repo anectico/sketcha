@@ -24,7 +24,7 @@ impl Whiteboard {
         });
     }
 
-    fn with_stored_files(
+    pub(crate) fn with_stored_files(
         &mut self,
         used: HashSet<String>,
         cx: &mut Context<Self>,
@@ -78,45 +78,57 @@ impl Whiteboard {
             self.show_toast("Your boards are still loading — open the file again in a moment", cx);
             return;
         }
-        match storage::boards_from_file(text) {
-            Ok((docs, files)) => {
-                for (id, url) in files {
-                    if !self.files.contains_key(&id) {
-                        let (k, u) = (id.clone(), url.clone());
-                        cx.spawn(async move |this, cx| {
-                            let stored = storage::save_file_if_new(&k, &u).await;
-                            let _ = this.update(cx, |this, cx| match stored {
-                                storage::Stored::Saved => {}
-                                storage::Stored::Conflict => {
-                                    this.files.remove(&k);
-                                    this.images.remove(&k);
-                                    cx.notify();
-                                }
-                                storage::Stored::Failed => this.show_toast("Couldn't store an image — use Backup all", cx),
-                            });
-                        })
-                        .detach();
-                        if matches!(self.images.get(&id), Some(ImgState::Missing)) {
-                            self.images.remove(&id);
-                        }
-                        self.files.insert(id, url);
-                    }
+        match storage::read_import(text) {
+            Ok((imported, files)) => {
+                self.adopt_files(files, cx);
+                match imported {
+                    storage::Imported::Boards(docs) => self.open_imported_boards(docs, cx),
+                    storage::Imported::Template(t) => self.import_template(t, cx),
                 }
-                self.leave_board();
-                let n = docs.len();
-                let first = docs[0].name.clone();
-                let now = web::now_ms();
-                for d in &docs {
-                    self.last_version.insert(d.uid.clone(), now);
-                }
-                self.boards.extend(docs);
-                self.active = self.boards.len() - n;
-                self.save();
-                let msg = if n == 1 { format!("Opened “{first}”") } else { format!("Opened {n} boards") };
-                self.show_toast(msg, cx);
             }
             Err(e) => self.show_toast(format!("Couldn't open file: {e}"), cx),
         }
+    }
+
+    fn adopt_files(&mut self, files: Files, cx: &mut Context<Self>) {
+        for (id, url) in files {
+            if self.files.contains_key(&id) {
+                continue;
+            }
+            let (k, u) = (id.clone(), url.clone());
+            cx.spawn(async move |this, cx| {
+                let stored = storage::save_file_if_new(&k, &u).await;
+                let _ = this.update(cx, |this, cx| match stored {
+                    storage::Stored::Saved => {}
+                    storage::Stored::Conflict => {
+                        this.files.remove(&k);
+                        this.images.remove(&k);
+                        cx.notify();
+                    }
+                    storage::Stored::Failed => this.show_toast("Couldn't store an image — use Backup all", cx),
+                });
+            })
+            .detach();
+            if matches!(self.images.get(&id), Some(ImgState::Missing)) {
+                self.images.remove(&id);
+            }
+            self.files.insert(id, url);
+        }
+    }
+
+    fn open_imported_boards(&mut self, docs: Vec<Doc>, cx: &mut Context<Self>) {
+        self.leave_board();
+        let n = docs.len();
+        let first = docs[0].name.clone();
+        let now = web::now_ms();
+        for d in &docs {
+            self.last_version.insert(d.uid.clone(), now);
+        }
+        self.boards.extend(docs);
+        self.active = self.boards.len() - n;
+        self.save();
+        let msg = if n == 1 { format!("Opened “{first}”") } else { format!("Opened {n} boards") };
+        self.show_toast(msg, cx);
     }
 
     pub fn export_image(&mut self, png: bool, window: &mut Window, cx: &mut Context<Self>) {

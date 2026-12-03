@@ -15,6 +15,7 @@ pub const TEMPLATES: &[Template] = &[
     Template { name: "Maths worksheet", description: "Ruled paper, problems as formulas, answer boxes", build: worksheet },
     Template { name: "Lesson slides", description: "Frames ready for presentation mode (Present)", build: slides },
     Template { name: "Mind map", description: "A central idea with branches", build: mind_map },
+    Template { name: "Tier list", description: "S · A · B · C · D rows to rank anything", build: tier_list },
 ];
 
 pub struct B {
@@ -79,6 +80,14 @@ impl B {
         let id = self.add(Shape::Math, vec![v2(x, y)], Style { font_size: fs, ..Style::default() });
         self.el(id).text = RichText::from(src);
         id
+    }
+
+    pub fn group(&mut self, ids: &[u64]) {
+        let gid = self.doc.next_id;
+        self.doc.next_id += 1;
+        for &id in ids {
+            self.el(id).group = Some(gid);
+        }
     }
 
     pub fn sticky(&mut self, x: f32, y: f32, s: &str, fill: u32) -> u64 {
@@ -239,6 +248,41 @@ fn mind_map() -> Doc {
         e.end_bind = Some(n);
     }
     b.finish()
+}
+
+fn tier_list() -> Doc {
+    let mut b = B::new("Tier list");
+    b.doc.paper = Paper::Blank;
+    b.doc.layers = vec![
+        Layer { id: 1, name: "Tiers".into(), visible: true, locked: false },
+        Layer { id: 2, name: "Items".into(), visible: true, locked: false },
+    ];
+    b.doc.active_layer = 1;
+    b.text(0., -90., "Tier list", 40., 0x1e1e1e);
+    let tiers = [("S", 0xff8787), ("A", 0xffc078), ("B", 0xffe066), ("C", 0xd8f5a2), ("D", 0x99e9f2)];
+    let (label_w, row_w, row_h, gap) = (110., 1040., 110., 8.);
+    let flat = Style { roughness: 0.4, width: 1.0, stroke: 0x868e96, fill_style: FillStyle::Solid, ..Style::default() };
+    for (i, (tier, fill)) in tiers.iter().enumerate() {
+        let y = i as f32 * (row_h + gap);
+        let label = b.shape(Shape::Rectangle, 0., y, label_w, row_h, Style { fill: Some(*fill), ..flat });
+        b.label(label, tier, 48.);
+        b.shape(Shape::Rectangle, label_w + gap, y, row_w, row_h, Style { fill: Some(0xf8f9fa), ..flat });
+    }
+    let tray_y = tiers.len() as f32 * (row_h + gap) + 50.;
+    b.frame(0., tray_y, label_w + gap + row_w, 150., "Unranked", Some(0xf1f3f5));
+    b.text(0., tray_y + 175., "Drag items into a tier, or paste images to rank pictures.\nThe rows are on the locked Tiers layer: unlock it in Layers to change them.", 18., 0x868e96);
+    b.doc.active_layer = 2;
+    let item = Style { rounded: true, roughness: 0.5, width: 1.0, stroke: 0x495057, fill: Some(0xffffff), fill_style: FillStyle::Solid, ..Style::default() };
+    for i in 0..6 {
+        let card = b.shape(Shape::Rectangle, 24. + i as f32 * 130., tray_y + 30., 110., 90., item);
+        let label = b.label(card, &format!("Item {}", i + 1), 20.);
+        b.group(&[card, label]);
+    }
+    let mut doc = b.finish();
+    for l in &mut doc.layers {
+        l.locked = l.id == 1;
+    }
+    doc
 }
 
 pub fn builtin_library() -> Vec<(&'static str, Vec<Element>)> {

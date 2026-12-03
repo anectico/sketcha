@@ -12,6 +12,7 @@ mod library;
 mod pointer;
 mod present;
 mod tables;
+mod templates;
 mod touch;
 mod undo;
 mod versions;
@@ -20,7 +21,7 @@ use crate::math::MathLayout;
 use crate::render::rough::Drawable;
 use crate::model::scene::Element;
 use crate::model::scene::*;
-use crate::storage::{self, Files, LibItem, Version};
+use crate::storage::{self, Files, LibItem, UserTemplate, Version};
 use crate::content::templates::Template;
 use crate::model::text::{Mark, RichText, parse_table};
 use crate::render::theme;
@@ -78,6 +79,13 @@ pub enum Target {
     Cell(u64, usize, usize),
     BoardName(usize),
     LayerName(u32),
+    TemplateName(usize),
+}
+
+impl Target {
+    pub fn is_name(self) -> bool {
+        matches!(self, Target::BoardName(_) | Target::LayerName(_) | Target::TemplateName(_))
+    }
 }
 
 pub struct Editing {
@@ -191,6 +199,12 @@ pub struct Whiteboard {
     last_version: HashMap<String, f64>,
     pub library: Vec<LibItem>,
     pub builtin_library: Vec<(&'static str, Vec<Element>)>,
+    pub templates: Vec<UserTemplate>,
+    templates_changed: bool,
+    templates_saving: bool,
+    templates_save_failed: bool,
+    pub confirm_template_delete: Option<usize>,
+    pub incoming_template: Option<UserTemplate>,
     pinching: bool,
     pinch_last: (f32, V2),
     touch_blocked: bool,
@@ -219,6 +233,7 @@ impl Whiteboard {
         cx.spawn(async move |this, cx| {
             let saved = storage::load().await;
             let library = storage::load_library().await;
+            let templates = storage::load_templates().await;
             let loaded = this.update(cx, |this, cx| {
                 let mut dark = None;
                 this.cancel_drag();
@@ -240,6 +255,7 @@ impl Whiteboard {
                 }
                 this.set_dark(dark.unwrap_or_else(web::system_dark));
                 this.library = library;
+                this.templates = templates;
                 let now = web::now_ms();
                 for b in &this.boards {
                     this.last_version.insert(b.uid.clone(), now);
@@ -260,6 +276,7 @@ impl Whiteboard {
                 used.extend(this.files.keys().cloned());
                 used.extend(storage::files_used(this.boards.iter().flat_map(|b| &b.elements)));
                 used.extend(storage::files_used(this.library.iter().flat_map(|l| &l.elements)));
+                used.extend(storage::files_used(this.templates.iter().flat_map(|t| &t.board.elements)));
                 let stacks = this.boards.iter().flat_map(|b| b.undo.iter().chain(&b.redo));
                 used.extend(storage::files_used(stacks.flat_map(|s| &s.elements)));
                 used
@@ -271,6 +288,7 @@ impl Whiteboard {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let job = this.update(cx, |this, cx| {
                     this.version_tick(cx);
+                    this.flush_templates(cx);
                     if this.loaded && this.dirty && !this.saving && this.preview.is_none() && this.save_due() {
                         this.dirty = false;
                         this.dirty_since = None;
@@ -357,6 +375,12 @@ impl Whiteboard {
             last_version: HashMap::new(),
             library: Vec::new(),
             builtin_library: crate::content::templates::builtin_library(),
+            templates: Vec::new(),
+            templates_changed: false,
+            templates_saving: false,
+            templates_save_failed: false,
+            confirm_template_delete: None,
+            incoming_template: None,
             pinching: false,
             pinch_last: (0.0, v2(0., 0.)),
             touch_blocked: false,

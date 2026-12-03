@@ -29,6 +29,8 @@ extern "C" {
     fn download_bytes(name: &str, mime: &str, data: &[u8]);
     fn pick_text_file(accept: &str) -> js_sys::Promise;
     fn svg_to_png(svg: &str, w: f64, h: f64, scale: f64) -> js_sys::Promise;
+    fn page_url() -> String;
+    fn copy_text(text: &str) -> js_sys::Promise;
 }
 
 pub async fn kv_read(key: &str) -> Result<Option<String>, ()> {
@@ -103,6 +105,7 @@ pub fn inbox() -> Vec<super::Inbox> {
         "img" => Some(super::Inbox::Image { key: m.get("k")?.as_u64()? as u32, x: f(m, "x"), y: f(m, "y") }),
         "board" => Some(super::Inbox::Board(take_board(m.get("k")?.as_u64()? as u32)?)),
         "err" => Some(super::Inbox::Error(m.get("m")?.as_str()?.to_string())),
+        "tpl" => Some(super::Inbox::TemplateLink(m.get("s")?.as_str()?.to_string())),
         _ => None,
     }));
     msgs
@@ -157,6 +160,15 @@ pub fn pick_file(accept: &str) -> impl Future<Output = Option<String>> + use<> {
 pub fn png_from_svg(svg: &str, w: f32, h: f32, scale: f32) -> impl Future<Output = Option<Vec<u8>>> + use<> {
     let p = JsFuture::from(svg_to_png(svg, w as f64, h as f64, scale as f64));
     async move { Some(js_sys::Uint8Array::new(&p.await.ok()?).to_vec()) }
+}
+
+pub fn link_base() -> String {
+    page_url()
+}
+
+pub fn copy_to_clipboard(text: &str) -> impl Future<Output = bool> + use<> {
+    let p = JsFuture::from(copy_text(text));
+    async move { p.await.ok().and_then(|v| v.as_bool()).unwrap_or(false) }
 }
 
 pub const CAN_OPEN: bool = true;

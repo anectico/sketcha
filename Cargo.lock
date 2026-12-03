@@ -1109,10 +1109,12 @@ dependencies = [
 name = "ex-concept"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "gpui-pre",
  "gpui-pre-platform",
  "image",
  "js-sys",
+ "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "sha2",

@@ -1,5 +1,8 @@
 use crate::model::scene::*;
 use crate::platform as web;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -9,6 +12,8 @@ const FILE_TYPE: &str = "ex-concept-board";
 pub const FILE_PREFIX: &str = "ex-concept/file/";
 const HISTORY_PREFIX: &str = "ex-concept/history/";
 const LIBRARY_KEY: &str = "ex-concept/library/v1";
+const TEMPLATES_KEY: &str = "ex-concept/templates/v1";
+const TEMPLATE_FILE_TYPE: &str = "sketcha-template";
 const UNREADABLE_PREFIX: &str = "ex-concept/unreadable/";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,6 +28,7 @@ thread_local! {
     static FILES_WRITTEN: std::cell::RefCell<HashSet<String>> = Default::default();
     static HISTORY_SCANNED: Cell<bool> = const { Cell::new(false) };
     static LIBRARY_GATE: Cell<SaveGate> = const { Cell::new(SaveGate::Open) };
+    static TEMPLATES_GATE: Cell<SaveGate> = const { Cell::new(SaveGate::Open) };
     static HISTORY_QUEUE: std::cell::RefCell<HashMap<String, Vec<Version>>> = Default::default();
 }
 
@@ -96,8 +102,8 @@ fn boards_hold_data(raw: &str) -> Option<bool> {
     serde_json::from_str::<Saved>(raw).ok().map(|s| !s.boards.is_empty())
 }
 
-fn library_holds_data(raw: &str) -> Option<bool> {
-    serde_json::from_str::<Vec<LibItem>>(raw).ok().map(|items| !items.is_empty())
+fn list_holds_data<T: DeserializeOwned>(raw: &str) -> Option<bool> {
+    serde_json::from_str::<Vec<T>>(raw).ok().map(|items| !items.is_empty())
 }
 
 pub async fn load() -> Option<Saved> {
@@ -192,7 +198,7 @@ fn referenced_file_ids(raw: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 async fn files_in_stored_data() -> Option<HashSet<String>> {
-    let mut keys = vec![KEY.to_string(), LIBRARY_KEY.to_string()];
+    let mut keys = vec![KEY.to_string(), LIBRARY_KEY.to_string(), TEMPLATES_KEY.to_string()];
     keys.extend(web::kv_keys(UNREADABLE_PREFIX).await?);
     let mut used: HashSet<String> = web::legacy_get(KEY).iter().flat_map(|raw| referenced_file_ids(raw)).collect();
     for key in keys {
@@ -365,24 +371,42 @@ pub struct LibItem {
     pub elements: Vec<Element>,
 }
 
-pub async fn load_library() -> Vec<LibItem> {
-    let raw = match web::kv_read(LIBRARY_KEY).await {
+type Gate = std::thread::LocalKey<Cell<SaveGate>>;
+
+async fn load_list<T: DeserializeOwned>(key: &str, gate: &'static Gate, what: &str, clean: fn(Vec<T>) -> Vec<T>) -> Vec<T> {
+    let raw = match web::kv_read(key).await {
         Ok(Some(raw)) => raw,
         Ok(None) => return Vec::new(),
         Err(()) => {
-            LIBRARY_GATE.set(SaveGate::Recheck);
+            gate.set(SaveGate::Recheck);
             return Vec::new();
         }
     };
-    let parsed = parse_library(&raw);
-    if parsed.is_none() && !back_up_unreadable("library", &raw).await {
-        LIBRARY_GATE.set(SaveGate::Recheck);
+    let parsed = serde_json::from_str::<Vec<T>>(&raw).ok().map(clean);
+    if parsed.is_none() && !back_up_unreadable(what, &raw).await {
+        gate.set(SaveGate::Recheck);
     }
     parsed.unwrap_or_default()
 }
 
-fn parse_library(raw: &str) -> Option<Vec<LibItem>> {
-    let mut items: Vec<LibItem> = serde_json::from_str(raw).ok()?;
+async fn save_list<T: Serialize + DeserializeOwned>(key: &str, gate: &'static Gate, what: &str, items: &[T]) -> bool {
+    if gate.get() == SaveGate::Recheck {
+        gate.set(gate_after_reread(web::kv_read(key).await, what, list_holds_data::<T>).await);
+    }
+    if gate.get() != SaveGate::Open {
+        return false;
+    }
+    match serde_json::to_string(items) {
+        Ok(s) => web::kv_set(key, &s).await,
+        Err(_) => false,
+    }
+}
+
+pub async fn load_library() -> Vec<LibItem> {
+    load_list(LIBRARY_KEY, &LIBRARY_GATE, "library", clean_library).await
+}
+
+fn clean_library(mut items: Vec<LibItem>) -> Vec<LibItem> {
     items.retain_mut(|it| {
         let mut d = Doc::new("");
         d.elements = std::mem::take(&mut it.elements);
@@ -391,20 +415,91 @@ fn parse_library(raw: &str) -> Option<Vec<LibItem>> {
         clip_name(&mut it.name);
         !it.elements.is_empty()
     });
-    Some(items)
+    items
 }
 
 pub async fn save_library(items: &[LibItem]) -> bool {
-    if LIBRARY_GATE.get() == SaveGate::Recheck {
-        LIBRARY_GATE.set(gate_after_reread(web::kv_read(LIBRARY_KEY).await, "library", library_holds_data).await);
+    save_list(LIBRARY_KEY, &LIBRARY_GATE, "library", items).await
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct UserTemplate {
+    pub name: String,
+    pub board: Doc,
+}
+
+impl UserTemplate {
+    pub fn from_board(doc: &Doc, name: String) -> UserTemplate {
+        let mut board = doc.clone();
+        board.undo.clear();
+        board.redo.clear();
+        board.uid = new_uid();
+        board.pan = v2(0., 0.);
+        board.zoom = 1.0;
+        UserTemplate { name, board }
     }
-    if LIBRARY_GATE.get() != SaveGate::Open {
-        return false;
+
+    pub fn same_content(&self, other: &UserTemplate) -> bool {
+        let content = |t: &UserTemplate| serde_json::to_string(&(&t.board.elements, &t.board.layers, &t.board.paper)).ok();
+        content(self).is_some_and(|c| Some(c) == content(other))
     }
-    match serde_json::to_string(items) {
-        Ok(s) => web::kv_set(LIBRARY_KEY, &s).await,
-        Err(_) => false,
+
+    fn clean(&mut self) {
+        clip_name(&mut self.name);
+        fix_ids(&mut self.board);
+        self.board.uid = new_uid();
     }
+}
+
+pub async fn load_templates() -> Vec<UserTemplate> {
+    load_list(TEMPLATES_KEY, &TEMPLATES_GATE, "templates", clean_templates).await
+}
+
+fn clean_templates(mut items: Vec<UserTemplate>) -> Vec<UserTemplate> {
+    items.iter_mut().for_each(UserTemplate::clean);
+    items
+}
+
+pub async fn save_templates(items: &[UserTemplate]) -> bool {
+    save_list(TEMPLATES_KEY, &TEMPLATES_GATE, "templates", items).await
+}
+
+const MAX_LINK_PAYLOAD: usize = 60_000;
+const MAX_LINK_JSON: usize = 8 << 20;
+const MAX_LINK_ELEMENTS: usize = 20_000;
+const MAX_LINK_LAYERS: usize = 200;
+
+pub struct TemplateLink {
+    pub payload: String,
+    pub dropped_images: usize,
+}
+
+pub fn template_link(t: &UserTemplate) -> Result<TemplateLink, String> {
+    let mut t = t.clone();
+    let before = t.board.elements.len();
+    t.board.elements.retain(|e| e.shape != Shape::Image);
+    let dropped_images = before - t.board.elements.len();
+    let json = serde_json::to_vec(&t).map_err(|e| e.to_string())?;
+    let payload = URL_SAFE_NO_PAD.encode(miniz_oxide::deflate::compress_to_vec(&json, 9));
+    if payload.len() > MAX_LINK_PAYLOAD {
+        return Err("This template is too large for a link — use Export template file instead".into());
+    }
+    Ok(TemplateLink { payload, dropped_images })
+}
+
+pub fn template_from_link(payload: &str) -> Option<UserTemplate> {
+    if payload.len() > MAX_LINK_PAYLOAD * 2 {
+        return None;
+    }
+    let packed = URL_SAFE_NO_PAD.decode(payload.trim().trim_end_matches('=')).ok()?;
+    let json = miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, MAX_LINK_JSON).ok()?;
+    let mut t: UserTemplate = serde_json::from_slice(&json).ok()?;
+    t.board.elements.retain(|e| e.shape != Shape::Image);
+    if t.board.elements.len() > MAX_LINK_ELEMENTS || t.board.layers.len() > MAX_LINK_LAYERS {
+        return None;
+    }
+    t.clean();
+    Some(t)
 }
 
 pub async fn save(json: String) -> bool {
@@ -432,6 +527,16 @@ struct BoardFileRef<'a> {
 }
 
 #[derive(Serialize)]
+struct TemplateFileRef<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    version: u32,
+    template: &'a UserTemplate,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    files: Files,
+}
+
+#[derive(Serialize)]
 struct BackupRef<'a> {
     boards: &'a [Doc],
     active: usize,
@@ -442,6 +547,11 @@ struct BackupRef<'a> {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum AnyFile {
+    Template {
+        template: UserTemplate,
+        #[serde(default)]
+        files: Files,
+    },
     Board {
         board: Doc,
         #[serde(default)]
@@ -469,16 +579,34 @@ pub fn boards_to_file(boards: &[Doc], files: &Files) -> String {
     serde_json::to_string_pretty(&BackupRef { boards, active: 0, files }).unwrap_or_default()
 }
 
-pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
+pub fn template_to_file(t: &UserTemplate, files: &Files) -> String {
+    let files = pick_files(files, files_used(&t.board.elements));
+    serde_json::to_string_pretty(&TemplateFileRef { kind: TEMPLATE_FILE_TYPE, version: 1, template: t, files }).unwrap_or_default()
+}
+
+pub enum Imported {
+    Boards(Vec<Doc>),
+    Template(UserTemplate),
+}
+
+pub fn read_import(text: &str) -> Result<(Imported, Files), String> {
     let file: AnyFile = serde_json::from_str(text).map_err(|e| {
         let msg = e.to_string();
-        if msg.contains("did not match any variant") { "not a Sketcha board file".to_string() } else { msg }
+        if msg.contains("did not match any variant") { "not a Sketcha board or template file".to_string() } else { msg }
     })?;
-    let (mut docs, files) = match file {
-        AnyFile::Board { board, files } => (vec![board], files),
-        AnyFile::Bare(board) => (vec![board], Files::new()),
-        AnyFile::Backup { boards, files } => (boards, files),
-    };
+    match file {
+        AnyFile::Template { mut template, files } => {
+            template.clean();
+            let files = valid_files(files, files_used(&template.board.elements));
+            Ok((Imported::Template(template), files))
+        }
+        AnyFile::Board { board, files } => boards_with_files(vec![board], files),
+        AnyFile::Bare(board) => boards_with_files(vec![board], Files::new()),
+        AnyFile::Backup { boards, files } => boards_with_files(boards, files),
+    }
+}
+
+fn boards_with_files(mut docs: Vec<Doc>, files: Files) -> Result<(Imported, Files), String> {
     if docs.is_empty() {
         return Err("the file has no boards".into());
     }
@@ -486,14 +614,15 @@ pub fn boards_from_file(text: &str) -> Result<(Vec<Doc>, Files), String> {
         fix_ids(d);
         d.uid = new_uid();
     }
-    let used: HashSet<String> = files_used(docs.iter().flat_map(|d| &d.elements));
-    let files = files
+    let files = valid_files(files, files_used(docs.iter().flat_map(|d| &d.elements)));
+    Ok((Imported::Boards(docs), files))
+}
+
+fn valid_files(files: Files, used: HashSet<String>) -> Files {
+    files
         .into_iter()
-        .filter(|(id, url)| {
-            used.contains(id) && is_raster_data_url(url) && url.len() < 40_000_000 && id_matches(id, url)
-        })
-        .collect();
-    Ok((docs, files))
+        .filter(|(id, url)| used.contains(id) && is_raster_data_url(url) && url.len() < 40_000_000 && id_matches(id, url))
+        .collect()
 }
 
 fn is_raster_data_url(url: &str) -> bool {

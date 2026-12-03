@@ -2,16 +2,16 @@ use super::*;
 
 impl Whiteboard {
     pub fn new_board_from(&mut self, t: &Template) {
-        self.leave_board();
-        let mut doc = (t.build)();
         let base = if t.name == "Blank" { format!("Board {}", self.boards.len() + 1) } else { t.name.to_string() };
-        let mut name = base.clone();
-        let mut n = 2;
-        while self.boards.iter().any(|b| b.name == name) {
-            name = format!("{base} {n}");
-            n += 1;
-        }
-        doc.name = name;
+        self.add_board_from((t.build)(), &base);
+    }
+
+    pub(crate) fn add_board_from(&mut self, mut doc: Doc, base: &str) {
+        self.leave_board();
+        doc.name = unique_name(base, |n| self.boards.iter().any(|b| b.name == n));
+        doc.uid = new_uid();
+        doc.undo.clear();
+        doc.redo.clear();
         self.last_version.insert(doc.uid.clone(), web::now_ms());
         self.boards.push(doc);
         self.active = self.boards.len() - 1;
@@ -96,4 +96,14 @@ impl Whiteboard {
         }
         self.set_tool(Tool::Select);
     }
+}
+
+pub(crate) fn unique_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = base.to_string();
+    let mut n = 2;
+    while taken(&name) {
+        name = format!("{base} {n}");
+        n += 1;
+    }
+    name
 }

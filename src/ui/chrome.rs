@@ -7,7 +7,7 @@ impl Whiteboard {
     ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, _, _, cx| {
             if this.menu == Some(menu) {
-                this.menu = None;
+                this.close_menu();
                 cx.notify();
             }
         })
@@ -221,9 +221,10 @@ impl Whiteboard {
         if self.menu != Some(Menu::Templates) {
             return None;
         }
-        let mut grid = div().flex().flex_wrap().gap(px(6.)).w(px(480.));
+        let label = |s: &'static str| div().text_size(px(11.)).text_color(color(MUTED)).child(s);
+        let mut builtin = div().flex().flex_wrap().gap(px(6.));
         for (i, t) in TEMPLATES.iter().enumerate() {
-            grid = grid.child(
+            builtin = builtin.child(
                 div()
                     .id(SharedString::from(format!("tpl-{i}")))
                     .w(px(152.))
@@ -241,14 +242,198 @@ impl Whiteboard {
                     })),
             );
         }
+        let mut mine = div().flex().flex_wrap().gap(px(6.));
+        for i in 0..self.templates.len() {
+            mine = mine.child(self.user_template_card(i, cx));
+        }
+        let save = option_button("tpl-save", false)
+            .px(px(8.))
+            .child("+ Save this board as a template")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.save_board_as_template(cx);
+                cx.notify();
+            }));
         Some(
             island()
+                .id("templates-menu")
+                .w(px(500.))
+                .max_h(px((self.viewport.y - 140.0).max(200.0)))
+                .overflow_y_scroll()
                 .p(px(10.))
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(div().text_size(px(11.)).text_color(color(MUTED)).child("New board from a template"))
-                .child(grid),
+                .child(label("New board from a template"))
+                .child(builtin)
+                .child(div().flex().items_center().justify_between().pt(px(4.)).child(label("My templates")).child(save))
+                .child(if self.templates.is_empty() {
+                    label("Save any board as a template to reuse it. Share it as a link or a .template.json file.")
+                } else {
+                    label("Click to use · double-click a name to rename · share with the link or file buttons")
+                })
+                .child(mine),
+        )
+    }
+
+    fn user_template_card(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.templates[i];
+        let thumb_els = t.board.elements.clone();
+        let confirming = self.confirm_template_delete == Some(i);
+        let action = |id: String, ic: Icon| {
+            div()
+                .id(SharedString::from(id))
+                .size(px(22.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|d| d.bg(color(0xd9d6ff)))
+                .child(icon(ic, MUTED, 13.))
+        };
+        let delete = div()
+            .id(SharedString::from(format!("utpl-del-{i}")))
+            .h(px(22.))
+            .min_w(px(22.))
+            .px(px(if confirming { 6. } else { 0. }))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_size(px(11.))
+            .when(confirming, |d| d.bg(color(0xffe3e3)).text_color(color(0xc92a2a)).child("Delete?"))
+            .when(!confirming, |d| d.hover(|d| d.bg(color(0xffe3e3))).child(icon(Icon::Close, MUTED, 13.)))
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                if this.confirm_template_delete == Some(i) {
+                    this.confirm_template_delete = None;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.delete_user_template(i, cx);
+                cx.notify();
+            }));
+        div()
+            .w(px(152.))
+            .p(px(6.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(color(ISLAND_BORDER))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("utpl-{i}")))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(color(0xf1f0ff)))
+                    .child(canvas(|_, _, _| {}, move |b, _, window, cx| paint::paint_thumbnail(&thumb_els, b, window, cx)).w(px(138.)).h(px(72.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.use_user_template(i);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("utpl-name-{i}")))
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                            if ev.click_count >= 2 {
+                                this.start_editing(Target::TemplateName(i), false);
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(self.name_label(Target::TemplateName(i), &t.name)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(2.))
+                    .child(action(format!("utpl-link-{i}"), Icon::Link).on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_template_link(i, cx);
+                        cx.notify();
+                    })))
+                    .child(action(format!("utpl-file-{i}"), Icon::Download).on_click(cx.listener(move |this, _, _, cx| {
+                        this.export_user_template(i, cx);
+                        cx.notify();
+                    })))
+                    .child(delete),
+            )
+    }
+
+    pub(crate) fn incoming_template_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let t = self.incoming_template.as_ref()?;
+        let thumb_els = t.board.elements.clone();
+        let count = t.board.elements.len();
+        let button = |id: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .h(px(32.))
+                .px(px(14.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(13.))
+                .when(primary, |d| d.bg(paint::color(ACCENT)).text_color(gpui::white()))
+                .when(!primary, |d| d.border_1().border_color(color(ISLAND_BORDER)).text_color(color(TEXT)).hover(|d| d.bg(color(0xf1f0ff))))
+        };
+        Some(
+            div()
+                .id("incoming-template")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::hsla(0., 0., 0., 0.3))
+                .occlude()
+                .child(
+                    island()
+                        .w(px(420.))
+                        .max_w(px((self.viewport.x - 32.0).max(200.0)))
+                        .p(px(16.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(div().text_size(px(11.)).text_color(color(MUTED)).child("Someone shared a template with you"))
+                        .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(t.name.clone()))
+                        .child(
+                            div()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(color(ISLAND_BORDER))
+                                .p(px(6.))
+                                .child(canvas(|_, _, _| {}, move |b, _, window, cx| paint::paint_thumbnail(&thumb_els, b, window, cx)).w_full().h(px(190.))),
+                        )
+                        .child(div().text_size(px(12.)).text_color(color(MUTED)).child(format!(
+                            "{} · it will be added to My templates and opened as a new board.",
+                            element_count(count)
+                        )))
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(button("incoming-cancel", false).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
+                                    this.incoming_template = None;
+                                    cx.notify();
+                                })))
+                                .child(button("incoming-use", true).child("Use this template").on_click(cx.listener(|this, _, _, cx| {
+                                    this.accept_incoming_template(cx);
+                                    cx.notify();
+                                }))),
+                        ),
+                ),
         )
     }
 
@@ -408,7 +593,11 @@ impl Whiteboard {
                 .when(self.menu == Some(Menu::Templates), |d| d.bg(color(ACCENT_LIGHT)))
                 .child(icon(Icon::Plus, TEXT, 16.))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.menu = if this.menu == Some(Menu::Templates) { None } else { Some(Menu::Templates) };
+                    if this.menu == Some(Menu::Templates) {
+                        this.close_menu();
+                    } else {
+                        this.menu = Some(Menu::Templates);
+                    }
                     cx.notify();
                 })),
         );
@@ -470,7 +659,7 @@ impl Whiteboard {
                     .p(px(6.))
                     .flex()
                     .flex_col()
-                    .child(item("file-open", "Open board file…".into(), "⌘O").on_click(cx.listener(|this, _, _, cx| {
+                    .child(item("file-open", "Open board or template…".into(), "⌘O").on_click(cx.listener(|this, _, _, cx| {
                         this.menu = None;
                         this.open_board_file(cx);
                         cx.notify();
@@ -485,6 +674,11 @@ impl Whiteboard {
                         this.menu = None;
                         this.end_preview();
                         this.backup_all(cx);
+                        cx.notify();
+                    })))
+                    .child(item("file-template", "Save board as template".into(), "").on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        this.save_board_as_template(cx);
                         cx.notify();
                     })))
                     .child(sep())

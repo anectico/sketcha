@@ -144,4 +144,12 @@ pub fn png_from_svg(_svg: &str, _w: f32, _h: f32, _scale: f32) -> impl Future<Ou
     async { None }
 }
 
+pub fn link_base() -> String {
+    String::new()
+}
+
+pub fn copy_to_clipboard(_text: &str) -> impl Future<Output = bool> + use<> {
+    async { false }
+}
+
 pub const CAN_OPEN: bool = false;

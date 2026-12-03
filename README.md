@@ -38,7 +38,17 @@ Then:
   plus "Save a version now". Click one to preview it read-only, then restore or go back.
   Restoring first saves the current state as "Before restore", so nothing is lost.
 - **Templates**: the + next to the board tabs offers Blank, Flowchart, Retrospective, Kanban,
-  Maths worksheet, Lesson slides (ready to present) and Mind map.
+  Maths worksheet, Lesson slides (ready to present), Mind map and Tier list (S/A/B/C/D rows on a
+  locked layer, with items to drag into them).
+- **Your own templates**: "Save this board as a template" (in the + menu or the ☰ menu) keeps a copy
+  of the board in My templates. Click a template to start a board from it, double-click its name
+  to rename it. Each template can be shared two ways:
+  - **Link** (link button): the template is compressed into the URL after `#template=`, so no
+    server is involved. Opening the link asks "Use this template?" and then adds it to My templates.
+    Images are left out of links; links over ~60 KB are refused.
+  - **File** (download button): a `.template.json` file, images included. Open it with ⌘O or drop it
+    on the page to add it to My templates.
+  Re-importing a template you already have opens the existing one instead of adding a copy.
 - **Library** (books button): save a selection for reuse, plus built-in shapes
   (sticky note, decision, database, person, cloud, labelled box).
 
@@ -101,7 +111,8 @@ src/
     arrange.rs     groups, align, snapping
     arrows.rs      arrow binding      hit.rs        hit-testing
     boards.rs  layers.rs  tables.rs  images.rs  files.rs
-    library.rs     templates, library  present.rs   presentation
+    library.rs     built-in templates, library  present.rs   presentation
+    templates.rs   user templates: save, share by link or file
     versions.rs    version history
   ui/              rendering
     mod.rs         canvas frame, text layer, render entry
@@ -112,7 +123,7 @@ src/
   render/          paint.rs, rough.rs (hand-drawn paths), svg.rs, theme.rs, fonts.rs, icons.rs
   math/            LaTeX: parse.rs, layout.rs
   content/         templates.rs, demo.rs
-  storage.rs       autosave, board files, images, history, library, input validation
+  storage.rs       autosave, board/template files, template links, images, history, library, input validation
   platform/        wasm.rs + glue.js (browser), native.rs (desktop fallback)
 web/               static page (build output in web/pkg)
 assets/fonts/      subsetted fonts (originals in assets/fonts/original)

@@ -50,7 +50,7 @@ impl Whiteboard {
         match ed.target {
             Target::Text(id) => self.get(id).map(|e| &e.text),
             Target::Cell(id, r, c) => self.get(id)?.table.as_ref()?.cells.get(r)?.get(c),
-            Target::BoardName(_) | Target::LayerName(_) => Some(&ed.buffer),
+            Target::BoardName(_) | Target::LayerName(_) | Target::TemplateName(_) => Some(&ed.buffer),
         }
     }
 
@@ -59,7 +59,7 @@ impl Whiteboard {
         match target {
             Target::Text(id) => self.get_mut(id).map(|e| &mut e.text),
             Target::Cell(id, r, c) => self.get_mut(id)?.table.as_mut()?.cells.get_mut(r)?.get_mut(c),
-            Target::BoardName(_) | Target::LayerName(_) => Some(&mut self.editing.as_mut()?.buffer),
+            Target::BoardName(_) | Target::LayerName(_) | Target::TemplateName(_) => Some(&mut self.editing.as_mut()?.buffer),
         }
     }
 
@@ -72,6 +72,7 @@ impl Whiteboard {
         let buffer = match target {
             Target::BoardName(i) => RichText::from(self.boards.get(i).map_or("", |b| b.name.as_str())),
             Target::LayerName(id) => RichText::from(self.doc().layer(id).map_or("", |l| l.name.as_str())),
+            Target::TemplateName(i) => RichText::from(self.templates.get(i).map_or("", |t| t.name.as_str())),
             _ => RichText::default(),
         };
         if let Target::Text(id) | Target::Cell(id, ..) = target {
@@ -81,7 +82,7 @@ impl Whiteboard {
         let n = self.edit_text().map_or(0, |t| t.len());
         let ed = self.editing.as_mut().unwrap();
         ed.caret = n;
-        ed.anchor = if matches!(target, Target::BoardName(_) | Target::LayerName(_)) { 0 } else { n };
+        ed.anchor = if target.is_name() { 0 } else { n };
     }
 
     pub(crate) fn end_text_editing(&mut self) {
@@ -133,6 +134,11 @@ impl Whiteboard {
                 if let Some(board) = self.boards.get_mut(i).filter(|_| !ed.buffer.is_blank()) {
                     board.name = ed.buffer.to_string().trim().to_string();
                 }
+            }
+            Target::TemplateName(i) => {
+                let name = ed.buffer.to_string().trim().to_string();
+                self.rename_template(i, name);
+                return;
             }
             Target::LayerName(id) => {
                 let name = ed.buffer.to_string().trim().to_string();
@@ -426,7 +432,7 @@ impl Whiteboard {
         if text == CLIP_MARKER {
             return;
         }
-        let is_name = matches!(ed.target, Target::BoardName(_) | Target::LayerName(_))
+        let is_name = ed.target.is_name()
             || matches!(ed.target, Target::Text(id) if self.get(id).is_some_and(|e| e.shape == Shape::Frame));
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.insert_text(if is_name { text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("") } else { &text });

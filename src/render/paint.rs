@@ -758,6 +758,8 @@ pub enum Icon {
     Align(u8),
     Distribute(bool),
     Snap,
+    Link,
+    Download,
 }
 
 fn paint_icon(icon: Icon, b: Bounds<Pixels>, c: Hsla, window: &mut Window) {
