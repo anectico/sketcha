@@ -3,7 +3,7 @@ use super::*;
 impl Whiteboard {
     pub(crate) fn layers_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.doc();
-        let small = |id: String, ic: Icon| {
+        let small = |id: String, ic: Icon, label: &'static str| {
             div()
                 .id(SharedString::from(id))
                 .size(px(24.))
@@ -14,6 +14,7 @@ impl Whiteboard {
                 .cursor_pointer()
                 .hover(|d| d.bg(color(0xeceaff)))
                 .child(icon(ic, TEXT, 15.))
+                .tooltip(tip(label))
         };
         let mut counts: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
         for e in &doc.elements {
@@ -48,7 +49,7 @@ impl Whiteboard {
                             cx.notify();
                         }),
                     )
-                    .child(small(format!("eye-{id}"), Icon::Eye(layer.visible)).on_mouse_down(
+                    .child(small(format!("eye-{id}"), Icon::Eye(layer.visible), if layer.visible { "Hide layer" } else { "Show layer" }).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             this.layer_toggle(id, false);
@@ -56,7 +57,7 @@ impl Whiteboard {
                             cx.notify();
                         }),
                     ))
-                    .child(small(format!("lock-{id}"), Icon::Lock(layer.locked)).on_mouse_down(
+                    .child(small(format!("lock-{id}"), Icon::Lock(layer.locked), if layer.locked { "Unlock layer" } else { "Lock layer" }).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
                             this.layer_toggle(id, true);
@@ -83,24 +84,24 @@ impl Whiteboard {
             .pt(px(6.))
             .border_t_1()
             .border_color(color(ISLAND_BORDER))
-            .child(small("layer-add".into(), Icon::Plus).on_click(cx.listener(|this, _, _, cx| {
+            .child(small("layer-add".into(), Icon::Plus, "Add layer").on_click(cx.listener(|this, _, _, cx| {
                 this.add_layer();
                 cx.notify();
             })))
             .when(active_index + 1 < doc.layers.len(), |d| {
-                d.child(small("layer-up".into(), Icon::Up).on_click(cx.listener(|this, _, _, cx| {
+                d.child(small("layer-up".into(), Icon::Up, "Move layer up").on_click(cx.listener(|this, _, _, cx| {
                     this.move_layer(true);
                     cx.notify();
                 })))
             })
             .when(active_index > 0, |d| {
-                d.child(small("layer-down".into(), Icon::Down).on_click(cx.listener(|this, _, _, cx| {
+                d.child(small("layer-down".into(), Icon::Down, "Move layer down").on_click(cx.listener(|this, _, _, cx| {
                     this.move_layer(false);
                     cx.notify();
                 })))
             })
             .when(doc.layers.len() > 1, |d| {
-                d.child(small("layer-del".into(), Icon::Close).on_click(cx.listener(|this, _, _, cx| {
+                d.child(small("layer-del".into(), Icon::Close, "Delete layer").on_click(cx.listener(|this, _, _, cx| {
                     this.delete_layer();
                     cx.notify();
                 })))

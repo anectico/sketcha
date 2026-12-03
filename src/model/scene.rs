@@ -157,6 +157,27 @@ impl Tool {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Hand => "Hand",
+            Tool::Select => "Select",
+            Tool::Rectangle => "Rectangle",
+            Tool::Diamond => "Diamond",
+            Tool::Ellipse => "Ellipse",
+            Tool::Arrow => "Arrow",
+            Tool::Line => "Line",
+            Tool::Pencil => "Pencil",
+            Tool::Highlighter => "Highlighter",
+            Tool::Text => "Text",
+            Tool::Code => "Code",
+            Tool::Math => "Math",
+            Tool::Table => "Table",
+            Tool::Image => "Image",
+            Tool::Frame => "Frame",
+            Tool::Eraser => "Eraser",
+        }
+    }
+
     pub fn from_key(key: &str) -> Option<Tool> {
         Tool::ALL.into_iter().find(|t| t.shortcut().eq_ignore_ascii_case(key))
     }
@@ -646,7 +667,7 @@ impl Paper {
             Paper::Dots => "Dots",
             Paper::Grid => "Grid",
             Paper::Ruled => "Ruled",
-            Paper::Isometric => "Iso",
+            Paper::Isometric => "Isometric",
         }
     }
 }

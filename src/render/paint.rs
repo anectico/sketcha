@@ -754,10 +754,13 @@ pub enum Icon {
     Play,
     Clock,
     Books,
+    Layers,
     Menu,
+    More,
     Align(u8),
     Distribute(bool),
     Snap,
+    Paper,
     Link,
     Download,
 }

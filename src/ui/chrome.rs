@@ -15,16 +15,25 @@ impl Whiteboard {
 
     pub(crate) fn top_right(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let paper = self.doc().paper;
-        let toggle = |id: &'static str, on: bool, ic: Icon| option_button(id, on).px(px(6.)).child(icon(ic, TEXT, 16.));
+        let toggle = |id: &'static str, on: bool, ic: Icon, label: String| {
+            option_button(id, on).px(px(6.)).child(icon(ic, TEXT, 16.)).tooltip(tip(label))
+        };
         let side = self.side;
-        let row = island()
-            .flex()
-            .items_center()
-            .gap(px(2.))
+        let more = toggle("toolbar-more", self.toolbar_open, Icon::More, if self.toolbar_open { "Hide options" } else { "Board options" }.into()).on_click(cx.listener(|this, _, _, cx| {
+            this.toolbar_open = !this.toolbar_open;
+            if this.menu == Some(Menu::Paper) {
+                this.menu = None;
+            }
+            cx.notify();
+        }));
+        let row = island().flex().items_center().gap(px(2.)).child(more);
+        if !self.toolbar_open {
+            return div().absolute().top(px(16.)).right(px(16.)).child(row);
+        }
+        let row = row
+            .child(div().w(px(1.)).h(px(20.)).mx(px(3.)).bg(color(ISLAND_BORDER)))
             .child(
-                option_button("paper", self.menu == Some(Menu::Paper))
-                    .px(px(8.))
-                    .child(format!("{} ▾", paper.label()))
+                toggle("paper", self.menu == Some(Menu::Paper), Icon::Paper, format!("Background: {}", paper.label()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.preview.is_some() {
                             return;
@@ -33,13 +42,13 @@ impl Whiteboard {
                         cx.notify();
                     })),
             )
-            .child(toggle("snap", self.snap, Icon::Snap).on_click(cx.listener(|this, _, _, cx| {
+            .child(toggle("snap", self.snap, Icon::Snap, if self.snap { "Snapping on (')" } else { "Snapping off (')" }.into()).on_click(cx.listener(|this, _, _, cx| {
                 this.snap = !this.snap;
                 let msg = if this.snap { "Snapping on (hold Alt to skip)" } else { "Snapping off" };
                 this.show_toast(msg, cx);
             })))
             .child(div().w(px(1.)).h(px(20.)).mx(px(3.)).bg(color(ISLAND_BORDER)))
-            .child(option_button("side-layers", side == Some(Side::Layers)).px(px(8.)).child("Layers").on_click(cx.listener(
+            .child(toggle("side-layers", side == Some(Side::Layers), Icon::Layers, "Layers".into()).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.end_preview();
                     this.menu = None;
@@ -47,13 +56,13 @@ impl Whiteboard {
                     cx.notify();
                 },
             )))
-            .child(toggle("side-library", side == Some(Side::Library), Icon::Books).on_click(cx.listener(|this, _, _, cx| {
+            .child(toggle("side-library", side == Some(Side::Library), Icon::Books, "Library".into()).on_click(cx.listener(|this, _, _, cx| {
                 this.end_preview();
                 this.menu = None;
                 this.side = if this.side == Some(Side::Library) { None } else { Some(Side::Library) };
                 cx.notify();
             })))
-            .child(toggle("side-history", side == Some(Side::History), Icon::Clock).on_click(cx.listener(|this, _, _, cx| {
+            .child(toggle("side-history", side == Some(Side::History), Icon::Clock, "Version history".into()).on_click(cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 if this.side == Some(Side::History) {
                     this.side = None;
@@ -63,7 +72,7 @@ impl Whiteboard {
                 }
                 cx.notify();
             })))
-            .child(toggle("dark", false, if self.dark { Icon::Sun } else { Icon::Moon }).on_click(cx.listener(|this, _, _, cx| {
+            .child(toggle("dark", false, if self.dark { Icon::Sun } else { Icon::Moon }, if self.dark { "Light mode (⌥⇧D)" } else { "Dark mode (⌥⇧D)" }.into()).on_click(cx.listener(|this, _, _, cx| {
                 this.set_dark(!this.dark);
                 cx.notify();
             })))
@@ -84,6 +93,7 @@ impl Whiteboard {
                     .hover(|d| d.opacity(0.9))
                     .child(icon(Icon::Play, if self.dark { TEXT } else { 0xffffff }, 12.))
                     .child("Present")
+                    .tooltip(tip("Present frames as slides (F5)"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.start_presenting(cx);
                         cx.notify();
@@ -356,11 +366,11 @@ impl Whiteboard {
                     .flex()
                     .justify_end()
                     .gap(px(2.))
-                    .child(action(format!("utpl-link-{i}"), Icon::Link).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(action(format!("utpl-link-{i}"), Icon::Link).tooltip(tip("Copy shareable link")).on_click(cx.listener(move |this, _, _, cx| {
                         this.copy_template_link(i, cx);
                         cx.notify();
                     })))
-                    .child(action(format!("utpl-file-{i}"), Icon::Download).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(action(format!("utpl-file-{i}"), Icon::Download).tooltip(tip("Download template file")).on_click(cx.listener(move |this, _, _, cx| {
                         this.export_user_template(i, cx);
                         cx.notify();
                     })))
@@ -487,6 +497,7 @@ impl Whiteboard {
                         btn("undo")
                             .opacity(if previewing || doc.undo.is_empty() { 0.4 } else { 1.0 })
                             .child(icon(Icon::Undo, TEXT, 18.))
+                            .tooltip(tip("Undo (⌘Z)"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.preview.is_some() {
                                     return;
@@ -499,6 +510,7 @@ impl Whiteboard {
                         btn("redo")
                             .opacity(if previewing || doc.redo.is_empty() { 0.4 } else { 1.0 })
                             .child(icon(Icon::Redo, TEXT, 18.))
+                            .tooltip(tip("Redo (⌘⇧Z)"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.preview.is_some() {
                                     return;
@@ -592,6 +604,7 @@ impl Whiteboard {
                 .hover(|d| d.bg(color(0xf1f0ff)))
                 .when(self.menu == Some(Menu::Templates), |d| d.bg(color(ACCENT_LIGHT)))
                 .child(icon(Icon::Plus, TEXT, 16.))
+                .tooltip(tip("New board"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if this.menu == Some(Menu::Templates) {
                         this.close_menu();
@@ -629,6 +642,7 @@ impl Whiteboard {
                 option_button("menu", open)
                     .size(px(32.))
                     .child(icon(Icon::Menu, TEXT, 18.))
+                    .tooltip(tip("Menu"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.menu = if this.menu == Some(Menu::File) { None } else { Some(Menu::File) };
                         cx.notify();

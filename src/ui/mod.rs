@@ -256,6 +256,28 @@ fn island() -> gpui::Div {
         .occlude()
 }
 
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .mt(px(14.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(color(TEXT))
+            .text_color(color(0xffffff))
+            .text_size(px(12.))
+            .font(font(UI_FONT))
+            .child(self.0.clone())
+    }
+}
+
+fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
 fn section(label: &'static str) -> gpui::Div {
     div().flex().flex_col().gap(px(6.)).child(div().text_size(px(11.)).text_color(color(MUTED)).child(label))
 }

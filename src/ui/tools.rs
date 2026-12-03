@@ -27,6 +27,7 @@ impl Whiteboard {
                 }),
             )
             .child(icon(Icon::Tool(tool), if active { 0x4a47b1 } else { TEXT }, 18.))
+            .tooltip(tip(format!("{} ({})", tool.label(), tool.shortcut())))
             .child(
                 div()
                     .absolute()
@@ -310,6 +311,11 @@ impl Whiteboard {
                 fs_row = fs_row.child(
                     option_button(format!("fs-{fs:?}"), st.fill_style == fs)
                         .child(icon(Icon::Fill(fs), TEXT, 16.))
+                        .tooltip(tip(match fs {
+                            FillStyle::Hachure => "Hatched",
+                            FillStyle::CrossHatch => "Cross-hatched",
+                            _ => "Solid",
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.apply_style(|s| s.fill_style = fs);
                             cx.notify();
@@ -323,7 +329,10 @@ impl Whiteboard {
             let mut w_row = div().flex().gap(px(4.));
             for w in [1.0f32, 2.0, 4.0] {
                 w_row = w_row.child(
-                    option_button(format!("w-{w}"), st.width == w).child(icon(Icon::Width(w), TEXT, 18.)).on_click(
+                    option_button(format!("w-{w}"), st.width == w)
+                        .child(icon(Icon::Width(w), TEXT, 18.))
+                        .tooltip(tip(if w < 1.5 { "Thin" } else if w < 3.0 { "Medium" } else { "Bold" }))
+                        .on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.apply_style(|s| s.width = w);
                             cx.notify();
@@ -337,7 +346,10 @@ impl Whiteboard {
             let mut r_row = div().flex().gap(px(4.));
             for r in [0.0f32, 1.0, 2.0] {
                 r_row = r_row.child(
-                    option_button(format!("r-{r}"), st.roughness == r).child(icon(Icon::Rough(r), TEXT, 18.)).on_click(
+                    option_button(format!("r-{r}"), st.roughness == r)
+                        .child(icon(Icon::Rough(r), TEXT, 18.))
+                        .tooltip(tip(if r < 0.5 { "Neat" } else if r < 1.5 { "Sketchy" } else { "Very sketchy" }))
+                        .on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.apply_style(|s| s.roughness = r);
                             cx.notify();
@@ -351,13 +363,13 @@ impl Whiteboard {
             let row = div()
                 .flex()
                 .gap(px(4.))
-                .child(option_button("sharp", !st.rounded).child(icon(Icon::Sharp, TEXT, 16.)).on_click(cx.listener(
+                .child(option_button("sharp", !st.rounded).child(icon(Icon::Sharp, TEXT, 16.)).tooltip(tip("Sharp corners")).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.apply_style(|s| s.rounded = false);
                         cx.notify();
                     },
                 )))
-                .child(option_button("round", st.rounded).child(icon(Icon::Round, TEXT, 16.)).on_click(cx.listener(
+                .child(option_button("round", st.rounded).child(icon(Icon::Round, TEXT, 16.)).tooltip(tip("Rounded corners")).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.apply_style(|s| s.rounded = true);
                         cx.notify();
@@ -371,6 +383,7 @@ impl Whiteboard {
                 row = row.child(
                     option_button(format!("ah-{i}"), (st.arrowhead - a).abs() < 0.01)
                         .child(icon(Icon::Arrowhead(a), TEXT, 18.))
+                        .tooltip(tip(["Small arrowhead", "Medium arrowhead", "Large arrowhead"][i]))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.apply_style(|s| s.arrowhead = a);
                             cx.notify();
@@ -383,7 +396,10 @@ impl Whiteboard {
         if units >= 2 && !editing_element {
             let mut row = div().flex().flex_wrap().gap(px(4.));
             for k in 0..6u8 {
-                row = row.child(option_button(format!("align-{k}"), false).child(icon(Icon::Align(k), TEXT, 18.)).on_click(
+                row = row.child(option_button(format!("align-{k}"), false)
+                    .child(icon(Icon::Align(k), TEXT, 18.))
+                    .tooltip(tip(["Align left", "Align center", "Align right", "Align top", "Align middle", "Align bottom"][k as usize]))
+                    .on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.align(k);
                         cx.notify();
@@ -392,7 +408,10 @@ impl Whiteboard {
             }
             if units >= 3 {
                 for h in [true, false] {
-                    row = row.child(option_button(format!("dist-{h}"), false).child(icon(Icon::Distribute(h), TEXT, 18.)).on_click(
+                    row = row.child(option_button(format!("dist-{h}"), false)
+                        .child(icon(Icon::Distribute(h), TEXT, 18.))
+                        .tooltip(tip(if h { "Distribute horizontally" } else { "Distribute vertically" }))
+                        .on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.distribute(h);
                             cx.notify();
