@@ -807,28 +807,19 @@ impl Whiteboard {
     }
 
     pub(crate) fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let n = self.doc().elements.len();
-        let saved_here = format!("Saved {}", web::STORAGE_PLACE);
-        let saved = if !self.loaded {
-            "Loading…"
-        } else if !self.saved_ok {
-            "NOT SAVED — use Backup all"
-        } else if self.dirty {
-            "Saving…"
-        } else {
-            saved_here.as_str()
-        };
         div()
             .flex()
             .flex_col()
             .items_end()
             .gap(px(2.))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(color(if self.saved_ok { MUTED } else { 0xe03131 }))
-                    .child(format!("{} · {saved}", element_count(n))),
-            )
+            .when(self.loaded && !self.saved_ok, |row| {
+                row.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(color(0xe03131))
+                        .child("NOT SAVED — use Backup all"),
+                )
+            })
             .when_some(self.backup_reminder(), |row, reminder| {
                 row.child(
                     div()

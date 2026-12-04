@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Guide for AI coding agents working on ex-concept.
+Guide for AI coding agents working on Sketcha.
 
 ## Hard rules
 
@@ -61,9 +61,10 @@ Safety nets (they do not replace the rules above):
 Check compilation with `cargo build --target wasm32-unknown-unknown`. A native
 `cargo check` fails on machines without the Metal shader compiler; that is expected.
 The build must finish with zero warnings, and so must the native `cargo build`
-(CI builds both with warnings as errors). Deploys happen only through CI on `main`: every push deploys the web app, and every push that
-changes the app also publishes a new signed Mac release, so only push to `main` when asked.
-Never create `v*` tags by hand; CI creates them.
+(CI builds both with warnings as errors). Deploys happen only through CI on `main`: every push deploys the web app, so only push to `main`
+when asked. The Mac app is released by `.github/workflows/release.yml` weekly (Tuesdays, only if
+the app changed) or on demand with `gh workflow run release.yml`; run that only when asked.
+Never create `v*` tags by hand; the release workflow creates them.
 
 ## Layout
 
@@ -85,7 +86,8 @@ Never create `v*` tags by hand; CI creates them.
     scripts/           build, serve, font subsetting
     .githooks/         pre-commit secret scan
     redirect/          www.sketcha.cc → sketcha.cc redirect Worker
-    .github/workflows/ CI: secret scan, web and macOS builds, deploy from main
+    .github/workflows/ ci.yml: secret scan, web and macOS builds, deploy from main;
+                       release.yml: weekly / on-demand signed Mac release
 
 ## Conventions
 

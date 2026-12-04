@@ -93,11 +93,16 @@ and exports PNG/SVG. Board and template links it copies open on https://sketcha.
 `APPLE_API_KEY_PATH` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER`, are set. Output goes to
 `target/macos/`.
 
-**Releasing is automatic.** Every push to `main` that changes the app (`src/`, `assets/`,
-`macos/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`) publishes a new Mac release; pushes
-that only touch docs, CI or the web page do not. `scripts/release-plan.sh` compares `main` with the
-latest `v*` tag and picks the next patch version (1.0.0 → 1.0.1 → 1.0.2 …). The `version` in
-`Cargo.toml` only sets the release line: change it to `1.1.0` to start 1.1.x, or `2.0.0` for 2.x.
+**Releasing is automatic, once a week.** Every push to `main` only updates the website. The Mac
+app is released by `.github/workflows/release.yml` every Tuesday at 15:00 UTC, and only if the app
+(`src/`, `assets/`, `macos/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`) changed since the
+last release; otherwise the run does nothing. For an urgent fix, release right away with Actions →
+"Release the Mac app" → **Run workflow** (or `gh workflow run release.yml`). Either way it releases
+the newest `main` commit that passed CI.
+
+`scripts/release-plan.sh` compares that commit with the latest `v*` tag and picks the next patch
+version (1.0.0 → 1.0.1 → 1.0.2 …). The `version` in `Cargo.toml` only sets the release line:
+change it to `1.1.0` to start 1.1.x, or `2.0.0` for 2.x.
 
 CI then builds the universal app on a GitHub macOS runner, signs it with the Morco Labs Developer
 ID certificate, notarizes and staples `Sketcha.app` and `Sketcha.dmg`, verifies them with
@@ -146,12 +151,13 @@ with a 301, so there is only one origin and users' locally stored boards never s
 | Secret scan | every push and pull request | gitleaks over the full git history |
 | Web build | every push and pull request | release wasm build with warnings as errors, 25 MiB file check |
 | macOS build | every push and pull request | native build with warnings as errors, so the Mac app keeps compiling |
-| Release the Mac app | `main`, when the app changed since the last release | next patch version, universal build, Developer ID signing, notarization, verification, tag and GitHub release with `Sketcha.dmg` |
 | Deploy | `main` only (each push, or Actions → CI → Run workflow), after the scan and web build pass | deploys `web/` and the `www` redirect, then checks the live site serves the new build |
 
 The Deploy job runs in the `production` environment, which only `main` may use; it holds the
 `CLOUDFLARE_API_TOKEN` secret (a Cloudflare "Edit Cloudflare Workers" token limited to the
 sketcha.cc zone), and the account ID is the repository variable `CLOUDFLARE_ACCOUNT_ID`.
+
+The Mac app is released separately, weekly or on demand (see "Sketcha for Mac").
 
 Manual deploy, only if CI is unavailable: `scripts/build.sh && wrangler deploy && (cd redirect && wrangler deploy)`.
 To self-host instead, publish the `web/` folder to any static host.
