@@ -122,7 +122,7 @@ jobs:
           command: deploy
       - name: Check the live site serves this build
         run: |
-          for attempt in 1 2 3 4 5 6; do
+          for _ in 1 2 3 4 5 6; do
             if curl -fsS https://sketcha.cc/pkg/build.js | cmp -s - web/pkg/build.js; then
               echo "sketcha.cc serves this build"
               exit 0
