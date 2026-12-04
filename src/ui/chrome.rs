@@ -530,7 +530,7 @@ impl Whiteboard {
             .flex()
             .items_center()
             .gap(px(2.))
-            .max_w(px((self.viewport.x - 720.0).max(240.0)))
+            .max_w(px((self.viewport.x - 640.0).max(160.0)))
             .overflow_x_scroll();
         let many = self.boards.len() > 1;
         for (i, b) in self.boards.iter().enumerate() {
@@ -616,16 +616,17 @@ impl Whiteboard {
                     cx.notify();
                 })),
         );
-        div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(8.))
-                .on_mouse_down_out(Self::close_menu_on_outside_click(Menu::Templates, cx))
-                .children(self.templates_menu(cx))
-                .child(row),
-        )
+        div()
+            .absolute()
+            .bottom(px(16.))
+            .right(px(16.))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.))
+            .on_mouse_down_out(Self::close_menu_on_outside_click(Menu::Templates, cx))
+            .children(self.templates_menu(cx))
+            .child(div().flex().items_center().gap(px(12.)).child(self.status(cx)).child(row))
     }
 
     pub(crate) fn file_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -793,28 +794,30 @@ impl Whiteboard {
             "Saved in this browser"
         };
         div()
-            .absolute()
-            .bottom(px(16.))
-            .right(px(16.))
             .flex()
-            .items_center()
-            .gap(px(8.))
+            .flex_col()
+            .items_end()
+            .gap(px(2.))
             .child(
                 div()
                     .text_size(px(11.))
                     .text_color(color(if self.saved_ok { MUTED } else { 0xe03131 }))
                     .child(format!("{} · {saved}", element_count(n))),
             )
-            .child(
-                island().flex().gap(px(2.))
-                    .child(option_button("perf", false).px(px(8.)).child("Perf test").on_click(cx.listener(|this, _, _, cx| {
-                        this.perf_board();
-                        cx.notify();
-                    })))
-                    .child(option_button("clear", false).px(px(8.)).child("Clear").on_click(cx.listener(|this, _, _, cx| {
-                        this.clear(cx);
-                        cx.notify();
-                    }))),
-            )
+            .when_some(self.backup_reminder(), |row, reminder| {
+                row.child(
+                    div()
+                        .id("backup-reminder")
+                        .text_size(px(11.))
+                        .text_color(color(crate::app::ACCENT))
+                        .cursor_pointer()
+                        .hover(|d| d.underline())
+                        .child(format!("{reminder} — Back up"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.backup_all(cx);
+                            cx.notify();
+                        })),
+                )
+            })
     }
 }

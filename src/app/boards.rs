@@ -47,13 +47,4 @@ impl Whiteboard {
         self.last_version.remove(&uid);
         cx.spawn(async move |_, _| storage::delete_history(&uid).await).detach();
     }
-
-    pub fn perf_board(&mut self) {
-        self.leave_board();
-        let doc = crate::content::demo::perf_board(10_000);
-        self.last_version.insert(doc.uid.clone(), web::now_ms());
-        self.boards.push(doc);
-        self.active = self.boards.len() - 1;
-        self.save();
-    }
 }

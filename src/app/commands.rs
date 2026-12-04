@@ -187,19 +187,6 @@ impl Whiteboard {
         self.commit();
     }
 
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        if self.doc().elements.is_empty() || self.preview.is_some() {
-            return;
-        }
-        self.finish_editing();
-        self.cancel_drag();
-        self.record_version(self.active, Some("Before clear".into()), cx);
-        self.begin();
-        self.doc_mut().elements.clear();
-        self.selected.clear();
-        self.commit();
-    }
-
     pub fn zoom_at(&mut self, screen: V2, factor: f32) {
         let mut v = self.view();
         let world = v.to_world(screen);

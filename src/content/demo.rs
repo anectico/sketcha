@@ -1,4 +1,3 @@
-use crate::render::rough::Rng;
 use crate::model::scene::*;
 use crate::model::text::{Mark, RichText};
 
@@ -115,49 +114,5 @@ pub fn welcome_board() -> Doc {
     let pts: Vec<V2> = (0..40).map(|i| v2(560. + i as f32 * 4.0, 735. + (i as f32 * 0.4).sin() * 1.5)).collect();
     b.add(Shape::Pencil, pts, hl_style, 2);
 
-    b.doc
-}
-
-pub fn perf_board(n: usize) -> Doc {
-    let mut b = Builder { doc: Doc::new(format!("Perf test · {n}")), seed: 7 };
-    b.doc.paper = Paper::Grid;
-    let mut rng = Rng::new(42);
-    let fills = [None, Some(0xffc9c9), Some(0xb2f2bb), Some(0xa5d8ff), Some(0xffec99)];
-    let strokes = [0x1e1e1e, 0xe03131, 0x2f9e44, 0x1971c2, 0xf08c00];
-    let spread = (n as f32 / 2000.0).sqrt().max(1.0);
-    for i in 0..n {
-        let x = rng.range(0., 6000. * spread);
-        let y = rng.range(0., 3600. * spread);
-        let w = rng.range(40., 160.);
-        let h = rng.range(40., 120.);
-        let style = Style {
-            stroke: strokes[i % strokes.len()],
-            fill: fills[(i / 3) % fills.len()],
-            fill_style: if i % 2 == 0 { FillStyle::Hachure } else { FillStyle::Solid },
-            ..Style::default()
-        };
-        let shape = match i % 4 {
-            0 => Shape::Rectangle,
-            1 => Shape::Ellipse,
-            2 => Shape::Diamond,
-            _ => Shape::Pencil,
-        };
-        let pts = if shape == Shape::Pencil {
-            let mut p = v2(x, y);
-            let mut a = rng.range(0., 6.28);
-            (0..30)
-                .map(|_| {
-                    a += rng.range(-0.6, 0.6);
-                    p = p + v2(a.cos(), a.sin()) * 5.0;
-                    p
-                })
-                .collect()
-        } else {
-            vec![v2(x, y), v2(x + w, y + h)]
-        };
-        b.add(shape, pts, style, 1);
-    }
-    b.doc.zoom = 0.2;
-    b.doc.pan = v2(300., 600.);
     b.doc
 }

@@ -20,6 +20,9 @@ impl Whiteboard {
             let data = storage::board_to_file(doc, &files);
             if !web::can_save_in_place() {
                 web::download(&name, "application/json", &data);
+                if this.boards.len() == 1 {
+                    this.record_backup(cx);
+                }
                 this.show_toast(format!("Saved {name}"), cx);
                 return;
             }
@@ -27,7 +30,12 @@ impl Whiteboard {
             cx.spawn(async move |this, cx| {
                 let outcome = saving.await;
                 let _ = this.update(cx, |this, cx| match outcome {
-                    web::FileSave::Saved(file) => this.show_toast(format!("Saved to {file}"), cx),
+                    web::FileSave::Saved(file) => {
+                        if this.boards.len() == 1 {
+                            this.record_backup(cx);
+                        }
+                        this.show_toast(format!("Saved to {file}"), cx)
+                    }
                     web::FileSave::Cancelled => {}
                     web::FileSave::Failed => {
                         web::download(&name, "application/json", &data);
@@ -45,8 +53,35 @@ impl Whiteboard {
         let used = storage::files_used(self.boards.iter().flat_map(|b| &b.elements));
         self.with_stored_files(used, cx, |this, files, cx| {
             web::download("sketcha-backup.json", "application/json", &storage::boards_to_file(&this.boards, &files));
-            this.show_toast(format!("Backed up {} boards", this.boards.len()), cx);
+            this.record_backup(cx);
+            let n = this.boards.len();
+            this.show_toast(if n == 1 { "Backed up 1 board".to_string() } else { format!("Backed up {n} boards") }, cx);
         });
+    }
+
+    fn record_backup(&mut self, cx: &mut Context<Self>) {
+        let now = web::now_ms();
+        self.last_backup = Some(now);
+        cx.spawn(async move |_, _| storage::save_last_backup(now).await).detach();
+    }
+
+    pub(crate) fn backup_reminder(&self) -> Option<String> {
+        const DAY_MS: f64 = 86_400_000.0;
+        const REMIND_AFTER_DAYS: f64 = 7.0;
+        const REMIND_UNPROTECTED_AFTER_DAYS: f64 = 3.0;
+        let last = self.last_backup?;
+        if self.boards.iter().all(|b| b.elements.is_empty()) {
+            return None;
+        }
+        let days = ((web::now_ms() - last) / DAY_MS).floor();
+        let due_after = if self.storage_protected { REMIND_AFTER_DAYS } else { REMIND_UNPROTECTED_AFTER_DAYS };
+        if days < due_after {
+            return None;
+        }
+        if !self.storage_protected {
+            return Some("This browser may clear your boards".into());
+        }
+        Some(if days == 1.0 { "No backup for 1 day".into() } else { format!("No backup for {days} days") })
     }
 
     pub(crate) fn with_stored_files(

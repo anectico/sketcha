@@ -76,8 +76,14 @@ export async function idb_set(key, value) {
 }
 export function ls_get(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
 export function ls_remove(key) { try { localStorage.removeItem(key); } catch (e) {} }
-export function request_persist() {
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
+export async function request_persist() {
+  try {
+    if (!navigator.storage || !navigator.storage.persist) return true;
+    if (await navigator.storage.persisted()) return true;
+    return await navigator.storage.persist();
+  } catch (e) {
+    return true;
+  }
 }
 function save_blob(name, blob) {
   const url = URL.createObjectURL(blob);

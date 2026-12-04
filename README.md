@@ -56,6 +56,10 @@ Then:
 - **Autosave** to the browser's IndexedDB (much larger than localStorage; the app also asks the
   browser to keep the data from being cleared). Older localStorage data is migrated automatically.
   If a save ever fails, the status turns red: "NOT SAVED — use Backup all".
+- **Backup reminder**: after 7 days without a backup (Backup all, or saving your only board to a
+  file), the status in the bottom-right corner shows "No backup for N days — Back up"; click it to
+  back up. If the browser refuses to protect the stored boards from being cleared, it says so after
+  3 days instead.
 - File actions live in the ☰ menu (top left).
 - **Open / Save** (⌘O / ⌘S): one board as a `.board.json` file. Opening never overwrites —
   it adds a new tab. **Backup all** (⌘⇧S) saves every board in one file, and Open restores it.
@@ -115,7 +119,7 @@ originals in `assets/fonts/original/`). Serve it from a host that compresses (mo
 | Layers | Layers panel: show/hide, lock, rename, reorder, delete, move selection to a layer |
 | Arrows | Arrows bind to shapes and re-attach deterministically; S/M/L arrowheads (small by default) |
 | Drawing | Partial eraser cuts freehand strokes; highlighter tool (M); sharp/round edges; pen pressure |
-| Performance | GPU rendering, cached stroke geometry, viewport culling; the "Perf test" board with 2,000 shapes pans at ~120 fps |
+| Performance | GPU rendering, cached stroke geometry, viewport culling; a board with 2,000 shapes pans at ~120 fps |
 | Safety of your work | IndexedDB autosave, version history, board files, full backups, PNG/SVG export |
 | Self-hosting | Static files only: `web/` can be served by any web server |
 

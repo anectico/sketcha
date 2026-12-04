@@ -126,7 +126,9 @@ pub fn legacy_get(_key: &str) -> Option<String> {
 
 pub fn legacy_remove(_key: &str) {}
 
-pub fn persist() {}
+pub fn persist() -> impl Future<Output = bool> + use<> {
+    async { true }
+}
 
 pub fn download(name: &str, _mime: &str, data: &str) {
     let _ = std::fs::write(downloads().join(name), data);

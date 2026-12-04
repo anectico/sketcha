@@ -24,7 +24,7 @@ extern "C" {
     fn idb_set(key: &str, value: &str) -> js_sys::Promise;
     fn ls_get(key: &str) -> Option<String>;
     fn ls_remove(key: &str);
-    fn request_persist();
+    fn request_persist() -> js_sys::Promise;
     fn download_text(name: &str, mime: &str, data: &str);
     fn download_bytes(name: &str, mime: &str, data: &[u8]);
     fn pick_text_file(accept: &str) -> js_sys::Promise;
@@ -168,8 +168,9 @@ pub fn legacy_remove(key: &str) {
     ls_remove(key)
 }
 
-pub fn persist() {
-    request_persist()
+pub fn persist() -> impl Future<Output = bool> + use<> {
+    let p = JsFuture::from(request_persist());
+    async move { p.await.ok().and_then(|v| v.as_bool()).unwrap_or(true) }
 }
 
 pub fn download(name: &str, mime: &str, data: &str) {

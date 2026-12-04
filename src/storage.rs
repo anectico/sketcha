@@ -13,6 +13,7 @@ pub const FILE_PREFIX: &str = "ex-concept/file/";
 const HISTORY_PREFIX: &str = "ex-concept/history/";
 const LIBRARY_KEY: &str = "ex-concept/library/v1";
 const TEMPLATES_KEY: &str = "ex-concept/templates/v1";
+const LAST_BACKUP_KEY: &str = "ex-concept/last-backup";
 const TEMPLATE_FILE_TYPE: &str = "sketcha-template";
 const UNREADABLE_PREFIX: &str = "ex-concept/unreadable/";
 
@@ -470,6 +471,15 @@ fn clean_templates(mut items: Vec<UserTemplate>) -> Vec<UserTemplate> {
 
 pub async fn save_templates(items: &[UserTemplate]) -> bool {
     save_list(TEMPLATES_KEY, &TEMPLATES_GATE, "templates", items).await
+}
+
+pub async fn load_last_backup() -> Option<f64> {
+    let raw = web::kv_read(LAST_BACKUP_KEY).await.ok()??;
+    raw.parse::<f64>().ok().filter(|t| t.is_finite() && *t > 0.0)
+}
+
+pub async fn save_last_backup(at: f64) -> bool {
+    web::kv_set(LAST_BACKUP_KEY, &at.to_string()).await
 }
 
 const MAX_LINK_PAYLOAD: usize = 60_000;

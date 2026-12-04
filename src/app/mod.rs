@@ -248,6 +248,8 @@ pub struct Whiteboard {
     templates_changed: bool,
     templates_saving: bool,
     templates_save_failed: bool,
+    last_backup: Option<f64>,
+    storage_protected: bool,
     pub confirm_template_delete: Option<usize>,
     pub incoming_template: Option<UserTemplate>,
     pinching: bool,
@@ -317,7 +319,20 @@ impl Whiteboard {
             if loaded.is_err() {
                 return;
             }
-            web::persist();
+            let protected = web::persist().await;
+            let last_backup = match storage::load_last_backup().await {
+                Some(at) => at,
+                None => {
+                    let first_seen = web::now_ms();
+                    storage::save_last_backup(first_seen).await;
+                    first_seen
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.storage_protected = protected;
+                this.last_backup = Some(last_backup);
+                cx.notify();
+            });
             let history_files = storage::all_history_files().await;
             let used = this.update(cx, |this, _| {
                 let mut used = history_files;
@@ -430,6 +445,8 @@ impl Whiteboard {
             templates_changed: false,
             templates_saving: false,
             templates_save_failed: false,
+            last_backup: None,
+            storage_protected: true,
             confirm_template_delete: None,
             incoming_template: None,
             pinching: false,
