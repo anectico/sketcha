@@ -1,0 +1,13 @@
+{
+  "name": "sketcha",
+  "compatibility_date": "2026-11-27",
+  "assets": {
+    "directory": "./web"
+  },
+  "routes": [
+    { "pattern": "sketcha.cc", "custom_domain": true }
+  ],
+  "observability": {
+    "enabled": false
+  }
+}

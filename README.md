@@ -86,11 +86,16 @@ Safari, which clears a site's storage after 7 days without a visit unless the ap
 - The service worker is not registered on `localhost`, so `scripts/serve.sh` always shows the
   latest build. Use `http://127.0.0.1:8080` to test offline mode locally.
 - The page sets a strict Content-Security-Policy; `web/_headers` adds the headers a meta tag can't
-  (`frame-ancestors`, `nosniff`) and stops caching of `sw.js` and `pkg/` on Cloudflare Pages / Netlify.
+  (`frame-ancestors`, `nosniff`) and stops caching of `sw.js` and `pkg/` on Cloudflare (Workers or Pages) and Netlify.
 
 ## Deploy
-Run `scripts/build.sh` and publish the `web/` folder to any static host. For Cloudflare Pages:
-`npx wrangler pages deploy web --project-name sketcha`.
+Sketcha is live at **https://sketcha.cc**, served as static assets on Cloudflare Workers
+(free, no Worker code runs). `wrangler.jsonc` points at `web/` and attaches the `sketcha.cc` domain.
+
+    scripts/build.sh && wrangler deploy
+
+Always deploy a release build (`build.sh` without `--dev`); Cloudflare rejects files over 25 MB.
+To self-host instead, publish the `web/` folder to any static host.
 
 ## Size
 The app is 3.2 MB gzipped (7.5 MB raw, down from 17.6 MB): `opt-level = "z"`, fat LTO,

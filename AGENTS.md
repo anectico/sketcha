@@ -52,6 +52,7 @@ Safety nets (they do not replace the rules above):
     scripts/serve.sh          # release build + http://localhost:8080
     scripts/serve.sh --dev    # faster debug build
     scripts/build.sh          # build only, into web/pkg
+    scripts/build.sh && wrangler deploy   # deploy to https://sketcha.cc (only when asked)
 
 Check compilation with `cargo build --target wasm32-unknown-unknown`. A native
 `cargo check` fails on machines without the Metal shader compiler; that is expected.
