@@ -18,8 +18,12 @@ impl Whiteboard {
         let before = el.table.clone();
         let editing_snapshot = self.editing.as_mut().and_then(|ed| ed.snapshot.take());
         let snap = editing_snapshot.unwrap_or_else(|| self.snapshot());
-        let el = self.get_mut(id).unwrap();
-        let t = el.table.as_mut().unwrap();
+        let Some(t) = self.get_mut(id).and_then(|e| e.table.as_mut()) else {
+            if let Some(ed) = &mut self.editing {
+                ed.snapshot = Some(snap);
+            }
+            return;
+        };
         let (r, c) = cell.unwrap_or((t.rows.len() - 1, t.cols.len() - 1));
         match op {
             "row+" => t.add_row(r + 1, fs),

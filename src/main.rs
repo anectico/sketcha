@@ -2,6 +2,7 @@
 
 mod app;
 mod content;
+mod crash;
 mod math;
 mod model;
 mod platform;
@@ -72,13 +73,38 @@ fn listen_for_opened_files(app: gpui::Application) -> gpui::Application {
     app
 }
 
+fn offer_crash_report(details: &str, window: &mut gpui::Window, cx: &mut App) {
+    let answer = window.prompt(
+        gpui::PromptLevel::Warning,
+        "Sketcha quit unexpectedly last time",
+        Some("Your boards were saved automatically a moment before it happened. Reporting the bug opens a pre-filled GitHub issue you can review; nothing is sent unless you submit it."),
+        &["Report the Bug…", "Not Now"],
+        cx,
+    );
+    let url = crash::issue_url(details);
+    cx.spawn(async move |cx| {
+        if answer.await == Ok(0) {
+            cx.update(|cx| cx.open_url(&url));
+        }
+    })
+    .detach();
+}
+
 fn run(app: gpui::Application) {
     listen_for_opened_files(app).with_assets(render::icons::Assets).run(|cx| {
         load_fonts(cx);
         install_desktop_integration(cx);
-        cx.open_window(window_options(cx), |window, cx| cx.new(|cx| app::Whiteboard::new(window, cx)))
+        let window = cx
+            .open_window(window_options(cx), |window, cx| cx.new(|cx| app::Whiteboard::new(window, cx)))
             .expect("failed to open window");
         cx.activate(true);
+        if let Some(details) = platform::take_last_crash() {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+                let _ = window.update(cx, |_, window, cx| offer_crash_report(&details, window, cx));
+            })
+            .detach();
+        }
     });
 }
 
@@ -86,10 +112,12 @@ fn run(app: gpui::Application) {
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
     gpui_platform::web_init();
+    crash::install();
     run(gpui_platform::single_threaded_web());
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    crash::install();
     run(gpui_platform::application());
 }

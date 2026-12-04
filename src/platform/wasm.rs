@@ -36,6 +36,8 @@ extern "C" {
     fn link_picked_file(board: &str);
     #[wasm_bindgen(js_name = unlink_file)]
     fn js_unlink_file(board: &str);
+    fn user_agent() -> String;
+    fn show_crash(details: &str, report_url: &str);
 }
 
 pub fn can_save_in_place() -> bool {
@@ -199,3 +201,15 @@ pub fn copy_to_clipboard(_cx: &mut gpui::App, text: &str) -> impl Future<Output 
 }
 
 pub const STORAGE_PLACE: &str = "in this browser";
+pub fn app_label() -> String {
+    "Sketcha web app".to_string()
+}
+
+pub fn record_crash(details: &str) {
+    let details = format!("{details}\n{}", user_agent());
+    show_crash(&details, &crate::crash::issue_url(&details));
+}
+
+pub fn take_last_crash() -> Option<String> {
+    None
+}

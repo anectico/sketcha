@@ -9,6 +9,8 @@ or download **Sketcha for Mac**, a native app built from the same code
 Beyond sketching it covers what whiteboards usually leave out: tables, rich text, LaTeX maths,
 syntax-highlighted code, layers, frames you can present as slides, and version history.
 
+![Sketcha showing a hand-drawn table, a code block, LaTeX formulas and a sketched flowchart](.github/readme/sketcha.png)
+
 ## Run
 
 Needs Rust (stable, with the `wasm32-unknown-unknown` target; `rust-toolchain.toml` sets it up)

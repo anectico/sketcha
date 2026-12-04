@@ -22,7 +22,7 @@ if [[ "$PROFILE" == release ]]; then
 fi
 write_offline_manifest() {
   local files build
-  files=$(cd web && find . -type f ! -name sw.js ! -name _headers ! -name index.html ! -name .DS_Store ! -path ./pkg/build.js | sed 's|^\./||' | sort)
+  files=$(cd web && find . -type f ! -name sw.js ! -name _headers ! -name index.html ! -name og-image.png ! -name .DS_Store ! -path ./pkg/build.js | sed 's|^\./||' | sort)
   build=$(cd web && cat $files | shasum -a 256 | cut -c1-16)
   {
     printf 'self.BUILD = "%s";\nself.BUILD_FILES = [\n' "$build"

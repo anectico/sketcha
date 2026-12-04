@@ -104,15 +104,17 @@ impl Whiteboard {
                     if blank {
                         self.get_mut(id).unwrap().text = RichText::from("Frame");
                     }
-                    self.push_edit_undo(ed.snapshot.unwrap(), id);
+                    if let Some(snap) = ed.snapshot {
+                        self.push_edit_undo(snap, id);
+                    }
                     self.dirty = true;
                     return;
                 }
                 if blank {
                     self.doc_mut().elements.retain(|e| e.id != id);
                     self.selected.retain(|s| *s != id);
-                    if !ed.is_new {
-                        self.push_undo(ed.snapshot.unwrap());
+                    if let Some(snap) = ed.snapshot.filter(|_| !ed.is_new) {
+                        self.push_undo(snap);
                     }
                     self.update_bindings();
                     return;
@@ -127,9 +129,15 @@ impl Whiteboard {
                         el.text = RichText::default();
                     }
                 }
-                self.push_edit_undo(ed.snapshot.unwrap(), id);
+                if let Some(snap) = ed.snapshot {
+                    self.push_edit_undo(snap, id);
+                }
             }
-            Target::Cell(id, ..) => self.push_edit_undo(ed.snapshot.unwrap(), id),
+            Target::Cell(id, ..) => {
+                if let Some(snap) = ed.snapshot {
+                    self.push_edit_undo(snap, id);
+                }
+            }
             Target::BoardName(i) => {
                 if let Some(board) = self.boards.get_mut(i).filter(|_| !ed.buffer.is_blank()) {
                     board.name = ed.buffer.to_string().trim().to_string();
@@ -270,10 +278,12 @@ impl Whiteboard {
 
     pub(crate) fn move_cell(&mut self, dr: isize, dc: isize, grow: bool) {
         let Some(Editing { target: Target::Cell(id, r, c), .. }) = self.editing else { return };
-        let fs = self.get(id).unwrap().style.font_size;
-        let snap = self.editing.as_mut().unwrap().snapshot.take();
-        self.editing = None;
-        let t = self.get_mut(id).unwrap().table.as_mut().unwrap();
+        let Some(fs) = self.get(id).filter(|e| e.table.is_some()).map(|e| e.style.font_size) else {
+            self.editing = None;
+            return;
+        };
+        let snap = self.editing.take().and_then(|ed| ed.snapshot);
+        let Some(t) = self.get_mut(id).and_then(|e| e.table.as_mut()) else { return };
         let (rows, cols) = (t.rows.len() as isize, t.cols.len() as isize);
         let mut idx = r as isize * cols + c as isize;
         if dc != 0 {
@@ -288,9 +298,10 @@ impl Whiteboard {
         let idx = if idx >= rows * cols { r as isize * cols + c as isize } else { idx.max(0) };
         let (nr, nc) = ((idx / cols) as usize, (idx % cols) as usize);
         self.start_editing(Target::Cell(id, nr, nc), false);
-        let ed = self.editing.as_mut().unwrap();
-        ed.snapshot = snap;
-        ed.anchor = 0;
+        if let Some(ed) = self.editing.as_mut() {
+            ed.snapshot = snap;
+            ed.anchor = 0;
+        }
     }
 
     pub fn text_frame(&self, target: Target) -> Option<(V2, &'static str, f32)> {

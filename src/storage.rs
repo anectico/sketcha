@@ -821,3 +821,277 @@ fn renumber(d: &mut Doc) {
     }
     d.next_id = next;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::text::RichText;
+
+    const PIXEL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    fn element(id: u64, shape: Shape, points: Vec<V2>) -> Element {
+        Element::new(id, shape, points, Style::default(), 7, 1)
+    }
+
+    fn sample_board() -> (Doc, Files) {
+        let mut d = Doc::new("Plans");
+        let image_id = file_id(PIXEL);
+        let mut rect = element(1, Shape::Rectangle, vec![v2(0., 0.), v2(100., 50.)]);
+        rect.text = RichText::from("Box");
+        let mut text = element(2, Shape::Text, vec![v2(10., 200.)]);
+        text.text = RichText::from("Hello, Sketcha");
+        let mut table = element(3, Shape::Table, vec![v2(300., 0.)]);
+        table.table = Some(Table::from_rows(vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()]], true, 16.));
+        let mut arrow = element(4, Shape::Arrow, vec![v2(100., 25.), v2(300., 25.)]);
+        arrow.start_bind = Some(1);
+        arrow.end_bind = Some(3);
+        let mut image = element(5, Shape::Image, vec![v2(0., 400.), v2(64., 464.)]);
+        image.file = Some(image_id.clone());
+        d.elements = vec![rect, text, table, arrow, image];
+        d.next_id = 6;
+        let files = Files::from([(image_id, PIXEL.to_string()), ("unused".to_string(), PIXEL.to_string())]);
+        (d, files)
+    }
+
+    fn content(d: &Doc) -> String {
+        serde_json::to_string(&(&d.name, &d.elements, &d.layers, &d.paper)).unwrap_or_default()
+    }
+
+    fn only_boards(imported: Imported) -> Vec<Doc> {
+        match imported {
+            Imported::Boards(b) => b,
+            Imported::Template(_) => panic!("expected boards, got a template"),
+        }
+    }
+
+    #[test]
+    fn board_file_round_trips_with_its_images() {
+        let (board, files) = sample_board();
+        let text = board_to_file(&board, &files);
+        let (imported, files_back) = read_import(&text).expect("board file reads back");
+        let boards = only_boards(imported);
+        assert_eq!(boards.len(), 1);
+        assert_eq!(content(&boards[0]), content(&board));
+        assert_ne!(boards[0].uid, board.uid);
+        assert_eq!(files_back.len(), 1);
+        assert_eq!(files_back.get(&file_id(PIXEL)).map(String::as_str), Some(PIXEL));
+    }
+
+    #[test]
+    fn backup_file_round_trips_every_board() {
+        let (first, files) = sample_board();
+        let mut second = Doc::new("Second");
+        second.elements.push(element(1, Shape::Ellipse, vec![v2(0., 0.), v2(10., 10.)]));
+        second.next_id = 2;
+        let text = boards_to_file(&[first.clone(), second.clone()], &files);
+        let boards = only_boards(read_import(&text).expect("backup reads back").0);
+        assert_eq!(boards.iter().map(content).collect::<Vec<_>>(), vec![content(&first), content(&second)]);
+        assert_ne!(boards[0].uid, boards[1].uid);
+    }
+
+    #[test]
+    fn template_file_round_trips() {
+        let (board, files) = sample_board();
+        let template = UserTemplate::from_board(&board, "Weekly plan".into());
+        let text = template_to_file(&template, &files);
+        match read_import(&text).expect("template reads back").0 {
+            Imported::Template(t) => {
+                assert_eq!(t.name, "Weekly plan");
+                assert!(t.same_content(&template));
+            }
+            Imported::Boards(_) => panic!("expected a template"),
+        }
+    }
+
+    #[test]
+    fn a_bare_board_without_wrapper_is_accepted() {
+        let (board, _) = sample_board();
+        let text = serde_json::to_string(&board).unwrap_or_default();
+        let boards = only_boards(read_import(&text).expect("bare board reads").0);
+        assert_eq!(content(&boards[0]), content(&board));
+    }
+
+    #[test]
+    fn foreign_or_broken_files_are_rejected_with_a_clear_message() {
+        let err = read_import(r#"{"hello": "world"}"#).err().unwrap_or_default();
+        assert_eq!(err, "not a Sketcha board or template file");
+        assert!(read_import("not json at all").is_err());
+        assert!(read_import(r#"{"boards": []}"#).is_err());
+    }
+
+    #[test]
+    fn imported_files_keep_only_safe_matching_images() {
+        let (board, _) = sample_board();
+        let id = file_id(PIXEL);
+        let svg = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+        for bad in [svg, "javascript:alert(1)", "data:image/png;base64,<script>", "https://example.com/a.png"] {
+            let files = Files::from([(id.clone(), bad.to_string())]);
+            let (_, kept) = read_import(&board_to_file(&board, &files)).expect("file reads");
+            assert!(kept.is_empty(), "{bad} must not be imported");
+        }
+        let other = "data:image/png;base64,AAAA";
+        let mismatched = Files::from([(id, other.to_string())]);
+        let (_, kept) = read_import(&board_to_file(&board, &mismatched)).expect("file reads");
+        assert!(kept.is_empty(), "an image whose id doesn't match its content must be dropped");
+    }
+
+    #[test]
+    fn board_link_round_trips_without_images() {
+        let (board, _) = sample_board();
+        let link = board_link(&board).expect("small board fits in a link");
+        assert_eq!(link.dropped_images, 1);
+        assert!(link.payload.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        let back = board_from_link(&link.payload).expect("link opens");
+        assert_eq!(back.name, board.name);
+        assert_eq!(back.elements.len(), board.elements.len() - 1);
+        assert!(back.elements.iter().all(|e| e.shape != Shape::Image));
+        assert_ne!(back.uid, board.uid);
+    }
+
+    #[test]
+    fn template_link_round_trips() {
+        let (board, _) = sample_board();
+        let template = UserTemplate::from_board(&board, "Retro".into());
+        let link = template_link(&template).expect("fits in a link");
+        let back = template_from_link(&link.payload).expect("link opens");
+        assert_eq!(back.name, "Retro");
+        assert_eq!(back.board.elements.len(), board.elements.len() - 1);
+    }
+
+    #[test]
+    fn damaged_or_hostile_links_are_refused() {
+        let (board, _) = sample_board();
+        let payload = board_link(&board).map(|l| l.payload).unwrap_or_default();
+        assert!(board_from_link(&payload[..payload.len() / 2]).is_none());
+        assert!(board_from_link("not a link!").is_none());
+        assert!(board_from_link("").is_none());
+        assert!(board_from_link(&"A".repeat(MAX_LINK_PAYLOAD * 2 + 1)).is_none());
+        let bomb = URL_SAFE_NO_PAD.encode(miniz_oxide::deflate::compress_to_vec(&vec![b' '; MAX_LINK_JSON + 1], 9));
+        assert!(bomb.len() <= MAX_LINK_PAYLOAD * 2);
+        assert!(board_from_link(&bomb).is_none());
+    }
+
+    #[test]
+    fn a_huge_board_is_too_large_for_a_link() {
+        let mut board = Doc::new("Huge");
+        board.elements = (1..=4000)
+            .map(|i| {
+                let mut e = element(i, Shape::Text, vec![v2(i as f32 * 13.7, (i * i % 997) as f32)]);
+                e.text = RichText::from(format!("note {i} {}", i * 7919 % 104729).as_str());
+                e.seed = (i * 2654435761 % 4294967291) as u32;
+                e
+            })
+            .collect();
+        assert!(board_link(&board).is_err());
+    }
+
+    #[test]
+    fn fix_ids_drops_elements_that_cannot_be_drawn() {
+        let mut d = Doc::new("Broken");
+        d.elements = vec![
+            element(1, Shape::Rectangle, vec![v2(f32::NAN, 0.), v2(1., 1.)]),
+            element(2, Shape::Rectangle, vec![v2(1e12, 0.), v2(1., 1.)]),
+            element(3, Shape::Rectangle, vec![]),
+            element(4, Shape::Table, vec![v2(0., 0.)]),
+            element(5, Shape::Image, vec![v2(0., 0.), v2(1., 1.)]),
+            element(6, Shape::Rectangle, vec![v2(0., 0.)]),
+        ];
+        fix_ids(&mut d);
+        assert_eq!(d.elements.iter().map(|e| e.id).collect::<Vec<_>>(), vec![6]);
+        assert_eq!(d.elements[0].points.len(), 2);
+    }
+
+    #[test]
+    fn fix_ids_repairs_tables_styles_and_view() {
+        let mut d = Doc::new("Repair");
+        let mut table = element(1, Shape::Table, vec![v2(0., 0.)]);
+        table.table = Some(Table { cols: vec![f32::INFINITY, 2.], rows: vec![30.], cells: vec![], header: false });
+        table.style.width = f32::NAN;
+        table.style.opacity = 7.;
+        d.elements = vec![table];
+        d.zoom = 0.;
+        d.pan = v2(f32::NAN, 0.);
+        d.uid = "<script>".into();
+        fix_ids(&mut d);
+        let t = d.elements[0].table.as_ref().expect("table kept");
+        assert_eq!(t.cells.len(), 1);
+        assert_eq!(t.cells[0].len(), 2);
+        assert!(t.cols.iter().all(|c| (4.0..=5000.0).contains(c)));
+        assert_eq!(d.elements[0].style.width, 2.0);
+        assert_eq!(d.elements[0].style.opacity, 1.0);
+        assert_eq!(d.zoom, 1.0);
+        assert_eq!(d.pan, v2(0., 0.));
+        assert!(d.uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+        d.zoom = 1000.;
+        fix_ids(&mut d);
+        assert_eq!(d.zoom, 30.);
+    }
+
+    #[test]
+    fn fix_ids_renumbers_duplicates_and_keeps_arrows_attached() {
+        let mut d = Doc::new("Duplicates");
+        let mut arrow = element(9, Shape::Arrow, vec![v2(0., 0.), v2(5., 5.)]);
+        arrow.start_bind = Some(7);
+        arrow.end_bind = Some(9);
+        d.elements = vec![
+            element(7, Shape::Rectangle, vec![v2(0., 0.), v2(1., 1.)]),
+            element(7, Shape::Ellipse, vec![v2(0., 0.), v2(1., 1.)]),
+            arrow,
+        ];
+        fix_ids(&mut d);
+        let ids: HashSet<u64> = d.elements.iter().map(|e| e.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(d.next_id > *ids.iter().max().unwrap_or(&0));
+        let arrow = &d.elements[2];
+        assert_eq!(arrow.start_bind, Some(d.elements[0].id));
+        assert_eq!(arrow.end_bind, None);
+    }
+
+    #[test]
+    fn fix_ids_moves_elements_off_missing_layers() {
+        let mut d = Doc::new("Layers");
+        d.layers.clear();
+        d.active_layer = 42;
+        let mut e = element(1, Shape::Rectangle, vec![v2(0., 0.), v2(1., 1.)]);
+        e.layer = 99;
+        d.elements = vec![e];
+        fix_ids(&mut d);
+        assert_eq!(d.layers.len(), 1);
+        assert_eq!(d.active_layer, d.layers[0].id);
+        assert_eq!(d.elements[0].layer, d.layers[0].id);
+    }
+
+    #[test]
+    fn saved_state_round_trips_and_tolerates_odd_values() {
+        let (board, _) = sample_board();
+        let json = serialize(std::slice::from_ref(&board), 0, true, 2).expect("serializes");
+        let saved = parse_saved(&json).expect("parses");
+        assert_eq!(content(&saved.boards[0]), content(&board));
+        assert_eq!(saved.dark, Some(true));
+        assert_eq!(saved.panel, Some(2));
+        let odd = json.replace("\"panel\":2", "\"panel\":\"wide\"");
+        assert_eq!(parse_saved(&odd).map(|s| s.panel), Some(None));
+        assert!(parse_saved(r#"{"boards":[],"active":0}"#).is_none());
+        assert!(parse_saved("{").is_none());
+    }
+
+    #[test]
+    fn history_keeps_named_and_recent_versions_and_stays_bounded() {
+        const HOUR: f64 = 3_600_000.0;
+        let now = 1000.0 * 24.0 * HOUR;
+        let version = |at: f64, name: Option<&str>| Version {
+            at,
+            name: name.map(str::to_string),
+            elements: Vec::new(),
+            layers: Vec::new(),
+            paper: Paper::Dots,
+        };
+        let mut v: Vec<Version> = (0..2000).map(|i| version(now - i as f64 * 0.25 * HOUR, None)).collect();
+        v.push(version(now - 900.0 * 24.0 * HOUR, Some("Launch")));
+        thin_history(&mut v, now);
+        assert!(v.len() <= 80);
+        assert!(v.iter().any(|x| x.name.as_deref() == Some("Launch")));
+        assert!(v.iter().any(|x| x.at == now));
+        assert!(v.windows(2).all(|w| w[0].at <= w[1].at));
+    }
+}

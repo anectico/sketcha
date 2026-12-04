@@ -373,3 +373,59 @@ export function svg_to_png(svg, w, h, scale) {
     img.src = url;
   });
 }
+
+export function user_agent() { try { return navigator.userAgent; } catch (e) { return ''; } }
+
+export function show_crash(details, reportUrl) {
+  if (document.getElementById('crash')) return;
+  const dark = prefers_dark();
+  const box = document.createElement('div');
+  box.id = 'crash';
+  box.setAttribute('role', 'alertdialog');
+  box.setAttribute('aria-labelledby', 'crash-title');
+  Object.assign(box.style, {
+    position: 'fixed', inset: '0', zIndex: '2147483647', display: 'flex', alignItems: 'center', justifyContent: 'center',
+    padding: '16px', background: dark ? 'rgba(18,18,20,.92)' : 'rgba(255,255,255,.92)',
+    font: '15px/1.45 system-ui, -apple-system, sans-serif', color: dark ? '#ececf1' : '#1e1e24',
+  });
+  const card = document.createElement('div');
+  Object.assign(card.style, {
+    maxWidth: '460px', width: '100%', padding: '24px', borderRadius: '14px', boxSizing: 'border-box',
+    background: dark ? '#232329' : '#fff', boxShadow: '0 12px 40px rgba(0,0,0,.25)',
+  });
+  const title = document.createElement('h2');
+  title.id = 'crash-title';
+  title.textContent = 'Sketcha hit a bug and stopped';
+  Object.assign(title.style, { margin: '0 0 8px', fontSize: '18px' });
+  const text = document.createElement('p');
+  text.textContent = 'Your boards are safe: they were saved automatically a moment before this happened. Reload to keep working. Reporting the bug helps fix it; nothing is sent unless you submit the report.';
+  text.style.margin = '0 0 16px';
+  const pre = document.createElement('pre');
+  pre.textContent = details;
+  Object.assign(pre.style, {
+    maxHeight: '120px', overflow: 'auto', margin: '0 0 16px', padding: '8px', borderRadius: '8px', fontSize: '12px',
+    whiteSpace: 'pre-wrap', wordBreak: 'break-word', background: dark ? '#18181c' : '#f3f3f6',
+  });
+  const row = document.createElement('div');
+  Object.assign(row.style, { display: 'flex', gap: '8px', justifyContent: 'flex-end', flexWrap: 'wrap' });
+  const button = (label, primary, onClick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    Object.assign(b.style, {
+      font: 'inherit', padding: '8px 14px', borderRadius: '8px', cursor: 'pointer', border: '1px solid transparent',
+      background: primary ? '#6965db' : 'transparent', color: primary ? '#fff' : 'inherit',
+      borderColor: primary ? '#6965db' : (dark ? '#44444c' : '#d0d0d8'),
+    });
+    b.addEventListener('click', onClick);
+    return b;
+  };
+  row.append(
+    button('Report the bug', false, () => window.open(reportUrl, '_blank', 'noopener')),
+    button('Reload', true, () => location.reload()),
+  );
+  card.append(title, text, pre, row);
+  box.append(card);
+  document.body.append(box);
+  box.querySelector('button:last-child').focus();
+}

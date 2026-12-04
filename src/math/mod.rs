@@ -109,3 +109,78 @@ pub fn strip_math_delims(text: &str) -> Option<&str> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FixedWidth;
+
+    impl Measure for FixedWidth {
+        fn width(&mut self, text: &str, _font: MFont, size: f32) -> f32 {
+            text.chars().count() as f32 * size * 0.5
+        }
+    }
+
+    const PIECES: &[&str] = &[
+        "x", "2", "+", "-", "=", "^", "_", "{", "}", "(", ")", "[", "]", "|", "&", "\\\\", " ", "\\", "\\frac", "\\sqrt",
+        "\\left(", "\\right)", "\\left.", "\\right|", "\\sum", "\\int", "\\alpha", "\\begin{pmatrix}", "\\end{pmatrix}",
+        "\\begin{cases}", "\\end{cases}", "\\begin{", "\\end{", "\\text{", "\\mathbf", "\\hat", "\\overline", "\\unknown",
+        "'", "é", "😀", "$", "%",
+    ];
+
+    fn random_sources(count: usize) -> impl Iterator<Item = String> {
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        (0..count).map(move |_| {
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let len = (next() % 40) as usize;
+            (0..len).map(|_| PIECES[(next() % PIECES.len() as u64) as usize]).collect()
+        })
+    }
+
+    fn assert_finite(l: &MathLayout, src: &str) {
+        let ok = [l.width, l.ascent, l.descent].iter().all(|v| v.is_finite())
+            && l.glyphs.iter().all(|g| g.x.is_finite() && g.y.is_finite() && g.size.is_finite());
+        assert!(ok, "non-finite layout for {src:?}");
+    }
+
+    #[test]
+    fn any_input_typesets_without_crashing() {
+        for src in random_sources(5000) {
+            assert_finite(&typeset(&src, 20.0, &mut FixedWidth), &src);
+        }
+    }
+
+    #[test]
+    fn deep_nesting_and_huge_input_are_bounded() {
+        let deep = "{".repeat(10_000) + &"}".repeat(10_000);
+        assert_finite(&typeset(&deep, 20.0, &mut FixedWidth), "deep braces");
+        let fracs = "\\frac{".repeat(2_000);
+        assert_finite(&typeset(&fracs, 20.0, &mut FixedWidth), "nested fractions");
+        let long = "x^2+".repeat(50_000);
+        assert_finite(&typeset(&long, 20.0, &mut FixedWidth), "long input");
+    }
+
+    #[test]
+    fn common_formulas_lay_out_with_content() {
+        for src in ["x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}", "\\sum_{n=1}^\\infty \\frac{1}{n^2} = \\frac{\\pi^2}{6}", "A = \\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}"] {
+            let l = typeset(src, 20.0, &mut FixedWidth);
+            assert!(l.width > 0.0 && !l.glyphs.is_empty(), "{src}");
+            assert!(l.glyphs.iter().all(|g| !g.error), "{src} should not show errors");
+        }
+    }
+
+    #[test]
+    fn math_delimiters_are_stripped() {
+        assert_eq!(strip_math_delims("$$x^2$$"), Some("x^2"));
+        assert_eq!(strip_math_delims(" \\( a+b \\) "), Some("a+b"));
+        assert_eq!(strip_math_delims("$5 and $6"), None);
+        assert_eq!(strip_math_delims("$$"), None);
+        assert_eq!(strip_math_delims("plain text"), None);
+    }
+}

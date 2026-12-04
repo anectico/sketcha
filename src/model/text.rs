@@ -402,3 +402,53 @@ pub fn parse_table(s: &str) -> Option<(Vec<Vec<String>>, bool)> {
     let tabular = (piped && rows.iter().any(|r| r.len() >= 2)) || header;
     (tabular && !rows.is_empty()).then_some((rows, header))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AWKWARD: &[&str] = &[
+        "", " ", "\n", "|", "||", "| a | b |\n|---|---|\n| 1 |", "\t", "a\tb\n\tc", "é|😀", "'", "\"", "//", "/*", "r#\"",
+        "'a", "&'static str", "fn main() { let s = \"unterminated", "0x", "1e", "\\", "<'a>",
+    ];
+
+    #[test]
+    fn parse_table_handles_awkward_text() {
+        for a in AWKWARD {
+            for b in AWKWARD {
+                let _ = parse_table(&format!("{a}{b}\n{b}{a}"));
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_and_spreadsheet_tables_are_recognised() {
+        let (rows, header) = parse_table("| Name | Age |\n|---|---|\n| Ann | 31 |").unwrap_or_default();
+        assert!(header);
+        assert_eq!(rows, vec![vec!["Name", "Age"], vec!["Ann", "31"]]);
+        let (rows, _) = parse_table("a\tb\n1\t2").unwrap_or_default();
+        assert_eq!(rows, vec![vec!["a", "b"], vec!["1", "2"]]);
+        assert!(parse_table("just a sentence").is_none());
+    }
+
+    #[test]
+    fn code_highlighting_stays_inside_the_line() {
+        for a in AWKWARD {
+            for b in AWKWARD {
+                let line = format!("{a} {b}{a}");
+                for (range, _) in highlight_code_line(&line) {
+                    assert!(range.start <= range.end && range.end <= line.len(), "{line:?}: {range:?}");
+                    assert!(line.is_char_boundary(range.start) && line.is_char_boundary(range.end), "{line:?}: {range:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rich_text_survives_a_serde_round_trip() {
+        let t = RichText::from("Hello\nwörld 😀");
+        let back: RichText = serde_json::from_str(&serde_json::to_string(&t).unwrap_or_default()).unwrap_or_default();
+        assert_eq!(back, t);
+        assert_eq!(back.to_string(), "Hello\nwörld 😀");
+    }
+}

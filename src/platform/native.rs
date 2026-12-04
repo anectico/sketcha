@@ -12,8 +12,12 @@ use std::task::{Context as TaskContext, Poll, Waker};
 
 pub const STORAGE_PLACE: &str = "on this Mac";
 pub const SHARE_LINK_BASE: &str = "https://sketcha.cc/";
+pub fn app_label() -> String {
+    format!("Sketcha for Mac {}", crate::crash::VERSION)
+}
 
 const APP_DATA_DIR: &str = "Sketcha";
+const LAST_CRASH_FILE: &str = "last-crash.txt";
 const LINKED_FILE_PREFIX: &str = "ex-concept/linked-file/";
 const MAX_IMAGE_SIDE: u32 = 2048;
 const MAX_IMAGE_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -470,4 +474,26 @@ pub fn link_opened_file(board: Option<&str>) {
 
 pub fn unlink_file(board: &str) {
     let _ = std::fs::remove_file(data_path(&(LINKED_FILE_PREFIX.to_string() + board)));
+}
+
+pub fn record_crash(details: &str) {
+    let details = format!("{details}\n{}", os_version());
+    write_atomically(&data_dir().join(LAST_CRASH_FILE), details.as_bytes(), true);
+}
+
+pub fn take_last_crash() -> Option<String> {
+    let path = data_dir().join(LAST_CRASH_FILE);
+    let details = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    Some(details)
+}
+
+fn os_version() -> String {
+    std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|v| format!("macOS {} on {}", v.trim(), std::env::consts::ARCH))
+        .unwrap_or_default()
 }
