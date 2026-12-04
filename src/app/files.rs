@@ -18,28 +18,25 @@ impl Whiteboard {
             let Some(doc) = this.boards.iter().find(|b| b.uid == uid) else { return };
             let name = format!("{}.board.json", web::file_stem(&doc.name));
             let data = storage::board_to_file(doc, &files);
-            if !web::can_save_in_place() {
-                web::download(&name, "application/json", &data);
+            let saved = |this: &mut Self, file: String, cx: &mut Context<Self>| {
                 if this.boards.len() == 1 {
                     this.record_backup(cx);
                 }
-                this.show_toast(format!("Saved {name}"), cx);
+                this.show_toast(format!("Saved {file}"), cx);
+            };
+            if !web::can_save_in_place() {
+                this.save_to_file(name, "application/json", data.into_bytes(), saved, cx);
                 return;
             }
-            let saving = web::save_in_place(&uid, &name, &data, choose_location);
+            let saving = web::save_in_place(cx, &uid, &name, &data, choose_location);
             cx.spawn(async move |this, cx| {
                 let outcome = saving.await;
                 let _ = this.update(cx, |this, cx| match outcome {
-                    web::FileSave::Saved(file) => {
-                        if this.boards.len() == 1 {
-                            this.record_backup(cx);
-                        }
-                        this.show_toast(format!("Saved to {file}"), cx)
-                    }
+                    web::FileSave::Saved(file) => saved(this, file, cx),
                     web::FileSave::Cancelled => {}
                     web::FileSave::Failed => {
-                        web::download(&name, "application/json", &data);
-                        this.show_toast(format!("Couldn't write to the file — downloaded {name} instead"), cx);
+                        this.show_toast("Couldn't write to the linked file — choose where to save it", cx);
+                        this.save_to_file(name, "application/json", data.into_bytes(), saved, cx);
                     }
                 });
             })
@@ -47,15 +44,40 @@ impl Whiteboard {
         });
     }
 
+    pub(crate) fn save_to_file(
+        &mut self,
+        name: String,
+        mime: &str,
+        data: Vec<u8>,
+        then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let saving = web::save_file(cx, &name, mime, data);
+        cx.spawn(async move |this, cx| {
+            if let Some(file) = saving.await {
+                let _ = this.update(cx, |this, cx| then(this, file, cx));
+            }
+        })
+        .detach();
+    }
+
     pub fn backup_all(&mut self, cx: &mut Context<Self>) {
         self.end_preview();
         self.finish_editing();
         let used = storage::files_used(self.boards.iter().flat_map(|b| &b.elements));
         self.with_stored_files(used, cx, |this, files, cx| {
-            web::download("sketcha-backup.json", "application/json", &storage::boards_to_file(&this.boards, &files));
-            this.record_backup(cx);
+            let data = storage::boards_to_file(&this.boards, &files).into_bytes();
             let n = this.boards.len();
-            this.show_toast(if n == 1 { "Backed up 1 board".to_string() } else { format!("Backed up {n} boards") }, cx);
+            this.save_to_file(
+                "sketcha-backup.json".into(),
+                "application/json",
+                data,
+                move |this, _, cx| {
+                    this.record_backup(cx);
+                    this.show_toast(if n == 1 { "Backed up 1 board".to_string() } else { format!("Backed up {n} boards") }, cx);
+                },
+                cx,
+            );
         });
     }
 
@@ -79,7 +101,7 @@ impl Whiteboard {
             return None;
         }
         if !self.storage_protected {
-            return Some("This browser may clear your boards".into());
+            return Some(format!("Boards saved {} may be cleared", web::STORAGE_PLACE));
         }
         Some(if days == 1.0 { "No backup for 1 day".into() } else { format!("No backup for {days} days") })
     }
@@ -121,22 +143,29 @@ impl Whiteboard {
     }
 
     pub fn open_board_file(&mut self, cx: &mut Context<Self>) {
-        if !web::CAN_OPEN {
-            self.show_toast("Opening files works in the browser build", cx);
-            return;
-        }
-        let picked = web::pick_file(".json,application/json");
+        let picked = web::pick_file(cx, ".json,application/json");
         cx.spawn(async move |this, cx| {
             let Some(text) = picked.await else { return };
-            let _ = this.update(cx, |this, cx| {
-                let before = this.boards.len();
-                this.import_board_text(&text, cx);
-                if this.boards.len() == before + 1 {
-                    web::link_opened_file(&this.boards[before].uid);
-                }
-            });
+            let _ = this.update(cx, |this, cx| this.import_opened_file(&text, cx));
         })
         .detach();
+    }
+
+    pub(crate) fn import_opened_file(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.loaded {
+            self.waiting_imports.push(text.to_string());
+            return;
+        }
+        let before = self.boards.len();
+        self.import_board_text(text, cx);
+        let single_board = (self.boards.len() == before + 1).then(|| self.boards[before].uid.clone());
+        web::link_opened_file(single_board.as_deref());
+    }
+
+    pub(crate) fn import_waiting_files(&mut self, cx: &mut Context<Self>) {
+        for text in std::mem::take(&mut self.waiting_imports) {
+            self.import_opened_file(&text, cx);
+        }
     }
 
     pub(crate) fn import_board_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -208,8 +237,8 @@ impl Whiteboard {
         let what = if only.is_some() { format!("{} selected", ex.count) } else { "board".to_string() };
         let stem = web::file_stem(&self.doc().name);
         if !png {
-            web::download(&format!("{stem}.svg"), "image/svg+xml", &ex.svg);
-            self.show_toast(format!("Exported {what} as SVG"), cx);
+            let exported = move |this: &mut Self, _: String, cx: &mut Context<Self>| this.show_toast(format!("Exported {what} as SVG"), cx);
+            self.save_to_file(format!("{stem}.svg"), "image/svg+xml", ex.svg.into_bytes(), exported, cx);
             return;
         }
         let task = web::png_from_svg(&ex.svg, ex.width, ex.height, 2.0);
@@ -217,11 +246,10 @@ impl Whiteboard {
             let bytes = task.await;
             let _ = this.update(cx, |this, cx| match bytes {
                 Some(b) => {
-                    web::download_bin(&format!("{stem}.png"), "image/png", &b);
-                    this.show_toast(format!("Exported {what} as PNG"), cx);
+                    let exported = move |this: &mut Self, _: String, cx: &mut Context<Self>| this.show_toast(format!("Exported {what} as PNG"), cx);
+                    this.save_to_file(format!("{stem}.png"), "image/png", b, exported, cx);
                 }
-                None if cfg!(target_family = "wasm") => this.show_toast("PNG export failed — the board may be too large, try SVG", cx),
-                None => this.show_toast("PNG export works in the browser build — use SVG here", cx),
+                None => this.show_toast("PNG export failed — the board may be too large, try SVG", cx),
             });
         })
         .detach();

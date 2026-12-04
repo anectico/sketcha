@@ -29,14 +29,55 @@ fn log_error(msg: &str) {
     eprintln!("{msg}");
 }
 
+#[cfg(target_family = "wasm")]
+fn window_options(_cx: &App) -> WindowOptions {
+    WindowOptions { focus: true, ..Default::default() }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn window_options(cx: &App) -> WindowOptions {
+    use gpui::{Bounds, TitlebarOptions, WindowBounds, px, size};
+    WindowOptions {
+        focus: true,
+        titlebar: Some(TitlebarOptions { title: Some("Sketcha".into()), ..Default::default() }),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(820.)), cx))),
+        window_min_size: Some(size(px(720.), px(480.))),
+        app_id: Some("cc.sketcha.Sketcha".into()),
+        ..Default::default()
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn install_desktop_integration(_cx: &mut App) {}
+
+#[cfg(not(target_family = "wasm"))]
+fn install_desktop_integration(cx: &mut App) {
+    app::menu::install(cx);
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+}
+
+#[cfg(target_family = "wasm")]
+fn listen_for_opened_files(app: gpui::Application) -> gpui::Application {
+    app
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn listen_for_opened_files(app: gpui::Application) -> gpui::Application {
+    app.on_open_urls(platform::open_urls);
+    app
+}
+
 fn run(app: gpui::Application) {
-    app.with_assets(render::icons::Assets).run(|cx| {
+    listen_for_opened_files(app).with_assets(render::icons::Assets).run(|cx| {
         load_fonts(cx);
-        cx.open_window(
-            WindowOptions { focus: true, ..Default::default() },
-            |window, cx| cx.new(|cx| app::Whiteboard::new(window, cx)),
-        )
-        .expect("failed to open window");
+        install_desktop_integration(cx);
+        cx.open_window(window_options(cx), |window, cx| cx.new(|cx| app::Whiteboard::new(window, cx)))
+            .expect("failed to open window");
         cx.activate(true);
     });
 }

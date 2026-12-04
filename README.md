@@ -2,7 +2,9 @@
 
 A hand-drawn infinite whiteboard written in Rust with Zed's GPUI, compiled to WebAssembly and
 rendered on the GPU (WebGPU, with a WebGL2 fallback). It runs entirely in the browser as static
-files: no account, no backend, everything stays on your device.
+files: no account, no backend, everything stays on your device. Use it at **https://sketcha.cc**,
+or download **Sketcha for Mac**, a native app built from the same code
+(https://github.com/anectico/sketcha/releases/latest).
 
 Beyond sketching it covers what whiteboards usually leave out: tables, rich text, LaTeX maths,
 syntax-highlighted code, layers, frames you can present as slides, and version history.
@@ -75,6 +77,32 @@ Then:
 - **Export PNG / SVG** (⌘⇧E for PNG): the selection, or the whole board if nothing is selected.
   SVG is fully vector with the fonts embedded; PNG is rendered at 2×.
 
+## Sketcha for Mac
+A native macOS app (Apple Silicon and Intel, macOS 11+) built from the same Rust code with GPUI's
+Metal renderer. Boards are stored in `~/Library/Application Support/Sketcha`. It has a full menu
+bar, native open/save dialogs (⌘S writes back to the file a board came from), opens board files
+and images from Finder ("Open With → Sketcha") or by dropping them on the window, pastes images,
+and exports PNG/SVG. Board and template links it copies open on https://sketcha.cc.
+
+    cargo run                         # run the native app in debug mode
+    scripts/build-macos.sh --native   # signed Sketcha.app + Sketcha.dmg for this Mac only
+    scripts/build-macos.sh            # universal (Apple Silicon + Intel) build
+
+`build-macos.sh` signs with the first "Developer ID Application" certificate in your keychain
+(or ad hoc if there is none) and notarizes when `NOTARY_KEYCHAIN_PROFILE`, or
+`APPLE_API_KEY_PATH` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER`, are set. Output goes to
+`target/macos/`.
+
+**Releasing**: bump `version` in `Cargo.toml`, commit, then tag and push it:
+
+    git tag v1.0.0 && git push origin v1.0.0
+
+CI builds the universal app, signs it with the Developer ID certificate, notarizes and staples it,
+and publishes `Sketcha.dmg` on a GitHub release. The signing secrets (`MACOS_CERTIFICATE`,
+`MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`) live in
+the `release` environment, which only `v*` tags can use. The latest app is always at
+https://github.com/anectico/sketcha/releases/latest/download/Sketcha.dmg.
+
 ## Contributing
 Enable the secret-scanning pre-commit hook once per clone (needs `brew install gitleaks`):
 
@@ -143,7 +171,6 @@ originals in `assets/fonts/original/`). Serve it from a host that compresses (mo
 ## Roadmap (planned, not built yet)
 1. **Sketcha Cloud** (paid) — sync across devices and real-time collaboration on a small server
    (Cloudflare Workers + Durable Objects) syncing edits with CRDTs.
-2. **Sketcha for Mac** — a native macOS app from the same Rust code (GPUI).
 
 Also not done: stylus eraser button.
 

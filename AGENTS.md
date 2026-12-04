@@ -54,6 +54,9 @@ Safety nets (they do not replace the rules above):
     scripts/serve.sh --dev    # faster debug build
     scripts/build.sh          # build only, into web/pkg
     git push origin main      # CI builds, checks and deploys https://sketcha.cc
+    cargo run                 # native macOS app (debug)
+    scripts/build-macos.sh    # signed Sketcha.app + Sketcha.dmg in target/macos
+    git tag vX.Y.Z && git push origin vX.Y.Z   # release the Mac app (only when asked)
 
 Check compilation with `cargo build --target wasm32-unknown-unknown`. A native
 `cargo check` fails on machines without the Metal shader compiler; that is expected.
@@ -71,7 +74,9 @@ The build must finish with zero warnings, and so must the native `cargo build`
     src/math/          LaTeX parser and TeX-style layout
     src/content/       templates, built-in library, demo boards
     src/storage.rs     autosave, board files, images, version history, input validation
-    src/platform/      browser glue (wasm.rs + glue.js) and native fallback (native.rs)
+    src/platform/      browser glue (wasm.rs + glue.js) and the macOS platform (native.rs)
+    src/app/menu.rs    macOS menu bar and its actions (native only)
+    macos/             Info.plist template, app icon (icon.svg → Sketcha.icns)
     web/               static page, PWA manifest, icons, service worker (sw.js), _headers;
                        build output goes to web/pkg (build.js lists the files sw.js caches)
     assets/fonts/      subsetted fonts; originals in assets/fonts/original

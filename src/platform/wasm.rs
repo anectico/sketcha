@@ -25,7 +25,6 @@ extern "C" {
     fn ls_get(key: &str) -> Option<String>;
     fn ls_remove(key: &str);
     fn request_persist() -> js_sys::Promise;
-    fn download_text(name: &str, mime: &str, data: &str);
     fn download_bytes(name: &str, mime: &str, data: &[u8]);
     fn pick_text_file(accept: &str) -> js_sys::Promise;
     fn svg_to_png(svg: &str, w: f64, h: f64, scale: f64) -> js_sys::Promise;
@@ -43,7 +42,7 @@ pub fn can_save_in_place() -> bool {
     js_can_save_in_place()
 }
 
-pub fn save_in_place(board: &str, file_name: &str, data: &str, choose_location: bool) -> impl Future<Output = super::FileSave> + use<> {
+pub fn save_in_place(_cx: &mut gpui::App, board: &str, file_name: &str, data: &str, choose_location: bool) -> impl Future<Output = super::FileSave> + use<> {
     let p = JsFuture::from(save_board_in_place(board, file_name, data, choose_location));
     async move {
         match p.await {
@@ -53,8 +52,8 @@ pub fn save_in_place(board: &str, file_name: &str, data: &str, choose_location: 
     }
 }
 
-pub fn link_opened_file(board: &str) {
-    link_picked_file(board)
+pub fn link_opened_file(board: Option<&str>) {
+    link_picked_file(board.unwrap_or(""))
 }
 
 pub fn unlink_file(board: &str) {
@@ -110,7 +109,7 @@ pub fn take_decoded(key: u32) -> Option<super::Decoded> {
     decoded(take_image(key))
 }
 
-pub fn pick_image_files() {
+pub fn pick_image_files(_cx: &mut gpui::App) {
     pick_images()
 }
 
@@ -153,7 +152,7 @@ pub fn now_ms() -> f64 {
     js_now_ms()
 }
 
-pub fn system_dark() -> bool {
+pub fn system_dark(_cx: &gpui::App) -> bool {
     prefers_dark()
 }
 
@@ -174,15 +173,13 @@ pub fn persist() -> impl Future<Output = bool> + use<> {
     async move { p.await.ok().and_then(|v| v.as_bool()).unwrap_or(true) }
 }
 
-pub fn download(name: &str, mime: &str, data: &str) {
-    download_text(name, mime, data)
+pub fn save_file(_cx: &mut gpui::App, name: &str, mime: &str, data: Vec<u8>) -> impl Future<Output = Option<String>> + use<> {
+    download_bytes(name, mime, &data);
+    let saved = name.to_string();
+    async move { Some(saved) }
 }
 
-pub fn download_bin(name: &str, mime: &str, data: &[u8]) {
-    download_bytes(name, mime, data)
-}
-
-pub fn pick_file(accept: &str) -> impl Future<Output = Option<String>> + use<> {
+pub fn pick_file(_cx: &mut gpui::App, accept: &str) -> impl Future<Output = Option<String>> + use<> {
     let p = JsFuture::from(pick_text_file(accept));
     async move { p.await.ok()?.as_string() }
 }
@@ -196,9 +193,9 @@ pub fn link_base() -> String {
     page_url()
 }
 
-pub fn copy_to_clipboard(text: &str) -> impl Future<Output = bool> + use<> {
+pub fn copy_to_clipboard(_cx: &mut gpui::App, text: &str) -> impl Future<Output = bool> + use<> {
     let p = JsFuture::from(copy_text(text));
     async move { p.await.ok().and_then(|v| v.as_bool()).unwrap_or(false) }
 }
 
-pub const CAN_OPEN: bool = true;
+pub const STORAGE_PLACE: &str = "in this browser";

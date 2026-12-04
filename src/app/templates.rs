@@ -75,16 +75,12 @@ impl Whiteboard {
         let used = storage::files_used(&t.board.elements);
         self.with_stored_files(used, cx, move |this, files, cx| {
             let name = format!("{}.template.json", web::file_stem(&t.name));
-            web::download(&name, "application/json", &storage::template_to_file(&t, &files));
-            this.show_toast(format!("Saved {name}"), cx);
+            let data = storage::template_to_file(&t, &files).into_bytes();
+            this.save_to_file(name, "application/json", data, |this, file, cx| this.show_toast(format!("Saved {file}"), cx), cx);
         });
     }
 
     pub fn copy_template_link(&mut self, i: usize, cx: &mut Context<Self>) {
-        if !web::CAN_OPEN {
-            self.show_toast("Template links work in the browser build — export the template file instead", cx);
-            return;
-        }
         let Some(t) = self.templates.get(i) else { return };
         let link = match storage::template_link(t) {
             Ok(link) => link,
@@ -147,10 +143,6 @@ impl Whiteboard {
     pub fn copy_board_link(&mut self, cx: &mut Context<Self>) {
         self.end_preview();
         self.finish_editing();
-        if !web::CAN_OPEN {
-            self.show_toast("Board links work in the browser build — save the board to a file instead", cx);
-            return;
-        }
         if self.doc().elements.is_empty() {
             self.show_toast("The board is empty — add something before sharing it", cx);
             return;
@@ -167,7 +159,7 @@ impl Whiteboard {
     }
 
     fn copy_link(&mut self, url: String, dropped: usize, done: &'static str, keep_images: &'static str, cx: &mut Context<Self>) {
-        let copied = web::copy_to_clipboard(&url);
+        let copied = web::copy_to_clipboard(cx, &url);
         cx.spawn(async move |this, cx| {
             let ok = copied.await;
             let _ = this.update(cx, |this, cx| {

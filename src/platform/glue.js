@@ -92,7 +92,6 @@ function save_blob(name, blob) {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
-export function download_text(name, mime, data) { save_blob(name, new Blob([data], { type: mime })); }
 export function download_bytes(name, mime, data) { save_blob(name, new Blob([data], { type: mime })); }
 const LINKED_FILE_PREFIX = 'ex-concept/linked-file/';
 const BOARD_FILE_TYPES = [{ description: 'Sketcha board', accept: { 'application/json': ['.json'] } }];
@@ -112,7 +111,7 @@ export function unlink_file(board) {
 export function link_picked_file(board) {
   const handle = pickedHandle;
   pickedHandle = null;
-  if (handle) linkHandle(board, handle);
+  if (handle && board) linkHandle(board, handle);
 }
 async function mayWrite(handle) {
   const mode = { mode: 'readwrite' };

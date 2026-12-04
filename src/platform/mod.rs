@@ -15,7 +15,6 @@ pub enum Inbox {
     BoardLink(String),
 }
 
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 pub enum FileSave {
     Saved(String),
     Cancelled,

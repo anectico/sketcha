@@ -37,7 +37,7 @@ impl Whiteboard {
                 Inbox::BoardLink(payload) => self.receive_board_link(&payload, cx),
                 Inbox::Board(text) => {
                     self.settle_drag(cx);
-                    self.import_board_text(&text, cx);
+                    self.import_opened_file(&text, cx);
                 }
             }
         }

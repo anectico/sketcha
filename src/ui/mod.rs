@@ -800,6 +800,10 @@ impl Render for Whiteboard {
             .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| this.on_key_up(ev, cx)))
             .child(surface)
             .child(self.text_layer());
+        #[cfg(not(target_family = "wasm"))]
+        let root = self
+            .menu_actions(root, cx)
+            .on_drop(cx.listener(|_, dropped: &gpui::ExternalPaths, _, _| web::open_paths(dropped.paths().to_vec())));
         let chrome = div().absolute().top_0().left_0().size_full().font(ui_font_with_symbol_fallback());
         if presenting {
             return root.child(chrome.children(self.present_overlay(cx)).children(self.toast_view()));

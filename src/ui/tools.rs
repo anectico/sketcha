@@ -42,7 +42,7 @@ impl Whiteboard {
                     if this.preview.is_some() {
                         return;
                     }
-                    this.set_tool(tool);
+                    this.set_tool(tool, cx);
                     if this.menu == Some(Menu::Tools) {
                         this.menu = None;
                     }

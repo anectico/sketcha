@@ -9,6 +9,8 @@ mod images;
 mod keyboard;
 mod layers;
 mod library;
+#[cfg(not(target_family = "wasm"))]
+pub mod menu;
 mod pointer;
 mod present;
 mod tables;
@@ -38,6 +40,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub const ACCENT: u32 = 0x6965db;
+pub const RELEASES_URL: &str = "https://github.com/anectico/sketcha/releases/latest";
 pub const UI_FONT: &str = "IBM Plex Sans";
 pub const HAND_FONT: &str = "Kalam";
 pub const MONO_FONT: &str = "JetBrains Mono";
@@ -254,6 +257,7 @@ pub struct Whiteboard {
     templates_saving: bool,
     templates_save_failed: bool,
     last_backup: Option<f64>,
+    waiting_imports: Vec<String>,
     storage_protected: bool,
     pub confirm_template_delete: Option<usize>,
     pub incoming: Option<Incoming>,
@@ -269,6 +273,16 @@ impl Whiteboard {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         web::install_input();
+        cx.on_app_quit(|this, _| {
+            this.finish_editing();
+            let json = this.loaded.then(|| storage::serialize(&this.boards, this.active, this.dark, this.panel_mode.code())).flatten();
+            async move {
+                if let Some(json) = json {
+                    storage::save(json).await;
+                }
+            }
+        })
+        .detach();
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(16)).await;
@@ -307,7 +321,7 @@ impl Whiteboard {
                         this.dirty = true;
                     }
                 }
-                this.set_dark(dark.unwrap_or_else(web::system_dark));
+                this.set_dark(dark.unwrap_or_else(|| web::system_dark(cx)));
                 this.panel_mode = PanelMode::from_code(panel);
                 this.library = library;
                 this.templates = templates;
@@ -319,6 +333,7 @@ impl Whiteboard {
                 this.dirty = true;
                 this.cache.clear();
                 this.math.clear();
+                this.import_waiting_files(cx);
                 cx.notify();
             });
             if loaded.is_err() {
@@ -451,6 +466,7 @@ impl Whiteboard {
             templates_saving: false,
             templates_save_failed: false,
             last_backup: None,
+            waiting_imports: Vec::new(),
             storage_protected: true,
             confirm_template_delete: None,
             incoming: None,

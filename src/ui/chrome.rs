@@ -393,7 +393,7 @@ impl Whiteboard {
                 "Someone shared a board with you",
                 b.name.clone(),
                 b,
-                "it opens as a new board in this browser; your changes stay with you.",
+                "it opens as a new board here; your changes stay with you.",
                 "Open board",
             ),
         };
@@ -727,7 +727,7 @@ impl Whiteboard {
                     .child(item("file-image", "Insert image…".into(), "I").on_click(cx.listener(|this, _, _, cx| {
                         this.menu = None;
                         if this.preview.is_none() {
-                            this.set_tool(Tool::Image);
+                            this.set_tool(Tool::Image, cx);
                         }
                         cx.notify();
                     })))
@@ -752,6 +752,13 @@ impl Whiteboard {
                         this.set_dark(!this.dark);
                         cx.notify();
                     })))
+                    .when(cfg!(target_family = "wasm"), |menu| {
+                        menu.child(item("get-mac-app", "Get Sketcha for Mac".into(), "").on_click(cx.listener(|this, _, _, cx| {
+                            this.menu = None;
+                            cx.open_url(RELEASES_URL);
+                            cx.notify();
+                        })))
+                    })
                     .child(sep())
                     .child(self.panel_mode_picker(cx)),
             );
@@ -801,6 +808,7 @@ impl Whiteboard {
 
     pub(crate) fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let n = self.doc().elements.len();
+        let saved_here = format!("Saved {}", web::STORAGE_PLACE);
         let saved = if !self.loaded {
             "Loading…"
         } else if !self.saved_ok {
@@ -808,7 +816,7 @@ impl Whiteboard {
         } else if self.dirty {
             "Saving…"
         } else {
-            "Saved in this browser"
+            saved_here.as_str()
         };
         div()
             .flex()

@@ -465,6 +465,25 @@ impl Whiteboard {
             self.finish_editing();
         }
     }
+
+    pub(crate) fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
+        if self.preview.is_some() || self.present.is_some() {
+            return;
+        }
+        if self.editing.is_none() && !matches!(self.drag, Drag::Panning { .. }) {
+            self.cancel_drag();
+        }
+        if self.editing.is_none() && self.paste_images(&item, cx) {
+            return;
+        }
+        let Some(text) = item.text() else { return };
+        if self.editing.is_some() {
+            self.paste_into_editor(&text);
+        } else {
+            self.paste_text(&text);
+        }
+        cx.notify();
+    }
 }
 
 impl EntityInputHandler for Whiteboard {
@@ -545,22 +564,7 @@ impl EntityInputHandler for Whiteboard {
     }
 
     fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.preview.is_some() || self.present.is_some() {
-            return;
-        }
-        if self.editing.is_none() && !matches!(self.drag, Drag::Panning { .. }) {
-            self.cancel_drag();
-        }
-        if self.editing.is_none() && self.paste_images(&item, cx) {
-            return;
-        }
-        let Some(text) = item.text() else { return };
-        if self.editing.is_some() {
-            self.paste_into_editor(&text);
-        } else {
-            self.paste_text(&text);
-        }
-        cx.notify();
+        self.paste_item(item, cx);
     }
 
     fn bounds_for_range(

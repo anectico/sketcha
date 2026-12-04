@@ -1,13 +1,18 @@
 use super::*;
 
 impl Whiteboard {
-    pub fn set_tool(&mut self, tool: Tool) {
-        self.finish_editing();
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         if tool == Tool::Image {
-            web::pick_image_files();
+            self.finish_editing();
+            web::pick_image_files(cx);
             self.tool = Tool::Select;
             return;
         }
+        self.use_drawing_tool(tool);
+    }
+
+    pub(crate) fn use_drawing_tool(&mut self, tool: Tool) {
+        self.finish_editing();
         self.tool = tool;
         if tool != Tool::Select {
             self.selected.clear();

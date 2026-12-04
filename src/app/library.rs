@@ -94,7 +94,7 @@ impl Whiteboard {
                 e.group = Some(gid);
             }
         }
-        self.set_tool(Tool::Select);
+        self.use_drawing_tool(Tool::Select);
     }
 }
 

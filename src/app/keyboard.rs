@@ -134,8 +134,8 @@ impl Whiteboard {
                 }
                 #[cfg(not(target_family = "wasm"))]
                 "v" if cmd => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                        self.paste_into_editor(&text);
+                    if let Some(item) = cx.read_from_clipboard() {
+                        self.paste_item(item, cx);
                     }
                 }
                 "z" | "y" if cmd => {
@@ -193,8 +193,8 @@ impl Whiteboard {
                 }
                 #[cfg(not(target_family = "wasm"))]
                 "v" => {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                        self.paste_text(&text);
+                    if let Some(item) = cx.read_from_clipboard() {
+                        self.paste_item(item, cx);
                     }
                 }
                 "b" => {
@@ -230,7 +230,7 @@ impl Whiteboard {
             "delete" | "backspace" => self.delete_selected(),
             "escape" => {
                 self.selected.clear();
-                self.set_tool(Tool::Select);
+                self.set_tool(Tool::Select, cx);
             }
             "enter" => {
                 if let [id] = self.selected.as_slice() {
@@ -252,7 +252,7 @@ impl Whiteboard {
                 self.move_units(vec![(self.selected.clone(), d)]);
             }
             _ => match Tool::from_key(key).or(digit_tool) {
-                Some(t) => self.set_tool(t),
+                Some(t) => self.set_tool(t, cx),
                 None => return,
             },
         }
