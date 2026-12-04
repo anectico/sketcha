@@ -56,12 +56,14 @@ Safety nets (they do not replace the rules above):
     git push origin main      # CI builds, checks and deploys https://sketcha.cc
     cargo run                 # native macOS app (debug)
     scripts/build-macos.sh    # signed Sketcha.app + Sketcha.dmg in target/macos
-    scripts/release-macos.sh  # tag vX.Y.Z; CI signs, notarizes and publishes the Mac app (only when asked)
+    scripts/release-plan.sh   # what the next push to main would release
 
 Check compilation with `cargo build --target wasm32-unknown-unknown`. A native
 `cargo check` fails on machines without the Metal shader compiler; that is expected.
 The build must finish with zero warnings, and so must the native `cargo build`
-(CI builds both with warnings as errors). Deploys happen only through CI on `main`.
+(CI builds both with warnings as errors). Deploys happen only through CI on `main`: every push deploys the web app, and every push that
+changes the app also publishes a new signed Mac release, so only push to `main` when asked.
+Never create `v*` tags by hand; CI creates them.
 
 ## Layout
 

@@ -7,7 +7,8 @@ if [[ "${1:-}" == "--native" ]]; then
   TARGETS=("$(rustc -vV | sed -n 's/^host: //p')")
 fi
 
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+VERSION=${SKETCHA_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
+export SKETCHA_VERSION="$VERSION"
 BUILD_NUMBER=${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 OUT=target/macos
 APP="$OUT/Sketcha.app"

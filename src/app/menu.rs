@@ -195,7 +195,7 @@ impl Whiteboard {
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let detail = format!(
             "Version {}\n\nA hand-drawn whiteboard that keeps your boards on your Mac.\nFree and open source under the AGPL-3.0 licence.",
-            env!("CARGO_PKG_VERSION")
+            option_env!("SKETCHA_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
         );
         let answer = window.prompt(PromptLevel::Info, "Sketcha", Some(&detail), &["OK", "Website"], cx);
         cx.spawn(async move |_, cx| {
