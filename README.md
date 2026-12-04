@@ -62,6 +62,14 @@ Then:
 - **Export PNG / SVG** (⌘⇧E for PNG): the selection, or the whole board if nothing is selected.
   SVG is fully vector with the fonts embedded; PNG is rendered at 2×.
 
+## Contributing
+Enable the secret-scanning pre-commit hook once per clone (needs `brew install gitleaks`):
+
+    git config core.hooksPath .githooks
+
+Never commit API keys, tokens or signing keys — they belong in `.env` / `.dev.vars` (gitignored),
+Cloudflare secrets or GitHub Actions secrets. See "Secrets" in [AGENTS.md](AGENTS.md).
+
 ## Install & offline
 Sketcha is an installable web app (Install button in Chrome/Edge's address bar, "Add to Dock" or
 "Add to Home Screen" in Safari) and works fully offline after the first visit. Installing matters on
