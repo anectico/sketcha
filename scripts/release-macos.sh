@@ -25,6 +25,9 @@ xcrun notarytool history --keychain-profile "$NOTARY_KEYCHAIN_PROFILE" >/dev/nul
 
 scripts/build-macos.sh
 scripts/verify-macos.sh
-gh release create "v$VERSION" target/macos/Sketcha.dmg --target "$(git rev-parse HEAD)" --title "Sketcha $VERSION" \
-  --generate-notes --notes-start-tag "$PREVIOUS"
+scripts/make-appcast.sh "$VERSION" "$PREVIOUS"
+notes=()
+[[ "$PREVIOUS" != none ]] && notes=(--notes-start-tag "$PREVIOUS")
+gh release create "v$VERSION" target/macos/Sketcha.dmg target/macos/appcast.xml --target "$(git rev-parse HEAD)" \
+  --title "Sketcha $VERSION" --generate-notes "${notes[@]}"
 echo "Released Sketcha $VERSION from this Mac: https://github.com/anectico/sketcha/releases/tag/v$VERSION"

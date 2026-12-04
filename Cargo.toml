@@ -7,6 +7,9 @@ description = "A hand-drawn infinite whiteboard built with GPUI, running in the 
 readme = "README.md"
 publish = false
 
+[features]
+sparkle = ["dep:sparkle-updater"]
+
 [[bin]]
 name = "ex-concept"
 path = "src/main.rs"
@@ -35,6 +38,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["font-kit"] }
+sparkle-updater = { version = "=0.2.0", optional = true }
 
 [profile.release]
 opt-level = 3

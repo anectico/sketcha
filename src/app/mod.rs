@@ -11,6 +11,8 @@ mod layers;
 mod library;
 #[cfg(not(target_family = "wasm"))]
 pub mod menu;
+#[cfg(not(target_family = "wasm"))]
+pub mod updater;
 mod pointer;
 mod present;
 mod tables;

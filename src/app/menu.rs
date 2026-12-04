@@ -48,6 +48,7 @@ actions!(
 
 
 pub fn install(cx: &mut App) {
+    super::updater::start(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", HideSketcha, None),
@@ -78,7 +79,7 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &HideSketcha, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
-    cx.on_action(|_: &CheckForUpdates, cx| cx.open_url(RELEASES_URL));
+    cx.on_action(|_: &CheckForUpdates, cx| super::updater::check_for_updates(cx));
     cx.on_action(|_: &OpenWebsite, cx| cx.open_url(WEBSITE));
     cx.on_action(|_: &ReportIssue, cx| cx.open_url(ISSUES));
     cx.set_menus([

@@ -11,6 +11,8 @@ Guide for AI coding agents working on Sketcha.
   remove it.
 - Commit only when asked.
 - **Never put a secret in the repository.** See "Secrets" below; this rule has no exceptions.
+- Never change `SUPublicEDKey` in `macos/Info.plist` or the bundle id `cc.sketcha.Sketcha`:
+  installed apps would stop accepting updates.
 - Do not start roadmap items (Sketcha Cloud, real-time collaboration, the Mac app) unless asked.
   The free web app stays local-first: no servers, accounts or tracking in it.
 
@@ -21,7 +23,7 @@ and the compiled wasm/JS is public. There is no safe place for a secret anywhere
 
 A secret is anything that grants access or costs money: API keys, tokens, passwords, OAuth client
 secrets, JWT/session signing keys, database URLs with credentials, private keys, signing
-certificates (`.p12`, `.p8`, Apple `AuthKey_*`), Cloudflare API tokens, webhook URLs.
+certificates (`.p12`, `.p8`, Apple `AuthKey_*`, the Sparkle EdDSA private key), Cloudflare API tokens, webhook URLs.
 
 - Never write a secret into source code: not in a `config.rs`, a `const`, a default value, a test,
   a fixture, a script, the README, a commit message or an example. Not even a "temporary" or
@@ -34,7 +36,8 @@ certificates (`.p12`, `.p8`, Apple `AuthKey_*`), Cloudflare API tokens, webhook 
   - Cloudflare Workers in production: `wrangler secret put NAME` or the dashboard, read at runtime
     from the Worker's `env`
   - CI: GitHub Actions secrets
-  - Apple signing and notarization: the macOS keychain locally, GitHub Actions secrets in CI
+  - Apple signing, notarization and the Sparkle update key: the macOS keychain locally, GitHub
+    Actions secrets (`release` environment) in CI
 - A secret must only ever be used on a server or in CI, never shipped to the browser or the app.
 - Never weaken the secret patterns in `.gitignore`, never `git add -f` an ignored file, and never
   bypass the hook with `git commit --no-verify`.
@@ -55,6 +58,7 @@ Safety nets (they do not replace the rules above):
     scripts/build.sh          # build only, into web/pkg
     git push origin main      # CI builds, checks and deploys https://sketcha.cc
     cargo run                 # native macOS app (debug)
+    cargo test                # unit tests; CI runs them, keep them passing
     scripts/build-macos.sh    # signed Sketcha.app + Sketcha.dmg in target/macos
     scripts/release-plan.sh   # what the next push to main would release
 
@@ -79,6 +83,8 @@ Never create `v*` tags by hand; the release workflow creates them.
     src/storage.rs     autosave, board files, images, version history, input validation
     src/platform/      browser glue (wasm.rs + glue.js) and the macOS platform (native.rs)
     src/app/menu.rs    macOS menu bar and its actions (native only)
+    src/app/updater.rs Sparkle automatic updates (only with --features sparkle)
+    src/crash.rs       panic hook: crash screen (web) / report offer on next launch (Mac)
     macos/             Info.plist template, app icon (icon.svg → Sketcha.icns)
     web/               static page, PWA manifest, icons, service worker (sw.js), _headers;
                        build output goes to web/pkg (build.js lists the files sw.js caches)

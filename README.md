@@ -86,7 +86,22 @@ bar, native open/save dialogs (⌘S writes back to the file a board came from), 
 and images from Finder ("Open With → Sketcha") or by dropping them on the window, pastes images,
 and exports PNG/SVG. Board and template links it copies open on https://sketcha.cc.
 
+**Automatic updates** use [Sparkle](https://sparkle-project.org) 2.10.1 (`scripts/fetch-sparkle.sh`
+downloads it and checks its SHA-256). The app checks
+https://github.com/anectico/sketcha/releases/latest/download/appcast.xml once a day, and
+"Check for Updates…" checks right away. Each release attaches `appcast.xml`, written by
+`scripts/make-appcast.sh`, which signs `Sketcha.dmg` with Sketcha's EdDSA update key; the app only
+installs an update whose signature matches the public key in `macos/Info.plist` and whose code
+is signed by the same Developer ID team. Sparkle is only built into release builds
+(`--features sparkle`); `cargo run` builds without it and "Check for Updates…" opens the releases
+page instead.
+
+If the app crashes, it records what happened and offers on the next launch to open a pre-filled
+GitHub issue; the web app shows a "Sketcha hit a bug" screen with Reload and Report buttons.
+Nothing is sent anywhere unless the user submits the issue.
+
     cargo run                         # run the native app in debug mode
+    cargo test                        # unit tests (files, links, input repair, parsers)
     scripts/build-macos.sh --native   # signed Sketcha.app + Sketcha.dmg for this Mac only
     scripts/build-macos.sh            # universal (Apple Silicon + Intel) build
 

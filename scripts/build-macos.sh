@@ -9,22 +9,28 @@ fi
 
 VERSION=${SKETCHA_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 export SKETCHA_VERSION="$VERSION"
-BUILD_NUMBER=${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 OUT=target/macos
 APP="$OUT/Sketcha.app"
 DMG="$OUT/Sketcha.dmg"
 
+SPARKLE_FRAMEWORK_PATH=$(scripts/fetch-sparkle.sh)
+export SPARKLE_FRAMEWORK_PATH
+
 binaries=()
 for target in "${TARGETS[@]}"; do
   rustup target add "$target" >/dev/null
-  cargo build --release --locked --target "$target"
+  cargo build --release --locked --features sparkle --target "$target"
   binaries+=("target/$target/release/ex-concept")
 done
 
 rm -rf "$OUT"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 lipo -create -output "$APP/Contents/MacOS/Sketcha" "${binaries[@]}"
-sed -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD_NUMBER/" macos/Info.plist > "$APP/Contents/Info.plist"
+sed -e "s/@VERSION@/$VERSION/g" macos/Info.plist > "$APP/Contents/Info.plist"
+plutil -lint -s "$APP/Contents/Info.plist"
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+ditto "$SPARKLE_FRAMEWORK_PATH/Sparkle.framework" "$SPARKLE"
+rm -rf "$SPARKLE/Versions/B/XPCServices"
 cp macos/Sketcha.icns "$APP/Contents/Resources/Sketcha.icns"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
@@ -50,6 +56,9 @@ notarize() {
   fi
 }
 
+sign "$SPARKLE/Versions/B/Autoupdate"
+sign "$SPARKLE/Versions/B/Updater.app"
+sign "$SPARKLE"
 sign "$APP"
 codesign --verify --deep --strict "$APP"
 

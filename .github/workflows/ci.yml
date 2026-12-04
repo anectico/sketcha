@@ -89,6 +89,11 @@ jobs:
         run: cargo build --locked
       - name: Run the tests
         run: cargo test --locked
+      - name: Build with automatic updates (Sparkle), as releases do
+        run: |
+          SPARKLE_FRAMEWORK_PATH=$(scripts/fetch-sparkle.sh)
+          export SPARKLE_FRAMEWORK_PATH
+          cargo build --locked --features sparkle
 
   deploy:
     name: Deploy to sketcha.cc
