@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  GITLEAKS_VERSION: 8.30.1
+  WASM_BINDGEN_VERSION: 0.2.130
+  BINARYEN_VERSION: "133"
+  WRANGLER_VERSION: 4.169.1
+
+jobs:
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz gitleaks
+      - name: Scan the full history
+        run: ./gitleaks git --redact --no-banner -v
+
+  web:
+    name: Web build
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: web
+      - name: Install wasm-bindgen ${{ env.WASM_BINDGEN_VERSION }}
+        run: |
+          if ! wasm-bindgen --version 2>/dev/null | grep -qx "wasm-bindgen ${WASM_BINDGEN_VERSION}"; then
+            cargo install wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}" --locked --force
+          fi
+      - name: Install wasm-opt (Binaryen ${{ env.BINARYEN_VERSION }})
+        run: |
+          curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - name: Build the release web app
+        run: scripts/build.sh
+      - name: Check every file fits Cloudflare's 25 MiB limit
+        run: |
+          too_big=$(find web -type f -size +25M)
+          if [ -n "$too_big" ]; then
+            echo "::error::Files over 25 MiB: $too_big"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: web/
+          retention-days: 7
+          if-no-files-found: error
+
+  macos:
+    name: macOS build
+    runs-on: macos-latest
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - name: Make sure the Metal shader compiler is installed
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+      - name: Install the Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos
+      - name: Build the native app
+        run: cargo build --locked
+
+  deploy:
+    name: Deploy to sketcha.cc
+    needs: [secret-scan, web]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://sketcha.cc
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: web/
+      - name: Deploy the web app
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: ${{ env.WRANGLER_VERSION }}
+          command: deploy
+      - name: Deploy the www redirect
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: ${{ env.WRANGLER_VERSION }}
+          workingDirectory: redirect
+          command: deploy
+      - name: Check the live site serves this build
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            if curl -fsS https://sketcha.cc/pkg/build.js | cmp -s - web/pkg/build.js; then
+              echo "sketcha.cc serves this build"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::sketcha.cc is not serving this build"
+          exit 1
+      - name: Check www redirects to the main domain
+        run: |
+          location=$(curl -sS -o /dev/null -w '%{redirect_url}' https://www.sketcha.cc/check)
+          test "$location" = "https://sketcha.cc/check"

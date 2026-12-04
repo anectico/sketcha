@@ -5,6 +5,7 @@ pub struct Decoded {
     pub url: String,
 }
 
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 pub enum Inbox {
     Pinch { phase: u8, dist: f32, x: f32, y: f32 },
     Image { key: u32, x: f32, y: f32 },
@@ -14,6 +15,7 @@ pub enum Inbox {
     BoardLink(String),
 }
 
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 pub enum FileSave {
     Saved(String),
     Cancelled,

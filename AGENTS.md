@@ -46,18 +46,19 @@ Safety nets (they do not replace the rules above):
 
 - `.githooks/pre-commit` runs gitleaks on staged changes. Enable it once per clone with
   `git config core.hooksPath .githooks` (needs `brew install gitleaks`).
-- `.github/workflows/gitleaks.yml` scans the full history on every push and pull request.
+- `.github/workflows/ci.yml` scans the full history on every push and pull request.
 
 ## Build and run
 
     scripts/serve.sh          # release build + http://localhost:8080
     scripts/serve.sh --dev    # faster debug build
     scripts/build.sh          # build only, into web/pkg
-    scripts/build.sh && wrangler deploy   # deploy to https://sketcha.cc (only when asked)
+    git push origin main      # CI builds, checks and deploys https://sketcha.cc
 
 Check compilation with `cargo build --target wasm32-unknown-unknown`. A native
 `cargo check` fails on machines without the Metal shader compiler; that is expected.
-The build must finish with zero warnings.
+The build must finish with zero warnings, and so must the native `cargo build`
+(CI builds both with warnings as errors). Deploys happen only through CI on `main`.
 
 ## Layout
 
@@ -76,7 +77,8 @@ The build must finish with zero warnings.
     assets/fonts/      subsetted fonts; originals in assets/fonts/original
     scripts/           build, serve, font subsetting
     .githooks/         pre-commit secret scan
-    .github/workflows/ CI secret scan
+    redirect/          www.sketcha.cc → sketcha.cc redirect Worker
+    .github/workflows/ CI: secret scan, web and macOS builds, deploy from main
 
 ## Conventions
 

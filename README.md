@@ -99,10 +99,23 @@ Safari, which clears a site's storage after 7 days without a visit unless the ap
 ## Deploy
 Sketcha is live at **https://sketcha.cc**, served as static assets on Cloudflare Workers
 (free, no Worker code runs). `wrangler.jsonc` points at `web/` and attaches the `sketcha.cc` domain.
+`www.sketcha.cc` is a tiny separate Worker in `redirect/` that sends every request to `sketcha.cc`
+with a 301, so there is only one origin and users' locally stored boards never split in two.
 
-    scripts/build.sh && wrangler deploy
+**Every push to `main` deploys automatically** through GitHub Actions (`.github/workflows/ci.yml`):
 
-Always deploy a release build (`build.sh` without `--dev`); Cloudflare rejects files over 25 MB.
+| Job | Runs on | What it does |
+|-----|---------|--------------|
+| Secret scan | every push and pull request | gitleaks over the full git history |
+| Web build | every push and pull request | release wasm build with warnings as errors, 25 MiB file check |
+| macOS build | every push and pull request | native build with warnings as errors, so the Mac app keeps compiling |
+| Deploy | pushes to `main` only, after the scan and web build pass | deploys `web/` and the `www` redirect, then checks the live site serves the new build |
+
+The Deploy job runs in the `production` environment, which only `main` may use; it holds the
+`CLOUDFLARE_API_TOKEN` secret (a Cloudflare "Edit Cloudflare Workers" token limited to the
+sketcha.cc zone), and the account ID is the repository variable `CLOUDFLARE_ACCOUNT_ID`.
+
+Manual deploy, only if CI is unavailable: `scripts/build.sh && wrangler deploy && (cd redirect && wrangler deploy)`.
 To self-host instead, publish the `web/` folder to any static host.
 
 ## Size
