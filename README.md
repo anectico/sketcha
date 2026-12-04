@@ -93,16 +93,23 @@ and exports PNG/SVG. Board and template links it copies open on https://sketcha.
 `APPLE_API_KEY_PATH` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER`, are set. Output goes to
 `target/macos/`.
 
-**Releasing** happens on a Mac with the Morco Labs Developer ID certificate in the keychain and the
-`MegaCleaner-Notarize` notarytool profile (the same team credentials megacleaner uses; override
-with `NOTARY_KEYCHAIN_PROFILE`). Bump `version` in `Cargo.toml`, commit and push to `main`, then:
+**Releasing**: bump `version` in `Cargo.toml`, commit and push to `main`, then run
 
     scripts/release-macos.sh
 
-It builds the universal app, signs, notarizes and staples both `Sketcha.app` and `Sketcha.dmg`,
-checks both architectures, the team ID, the tickets and Gatekeeper, then tags `vX.Y.Z` and
-publishes the DMG on a GitHub release. Signing credentials never leave the Mac. The latest app is
-always at https://github.com/anectico/sketcha/releases/latest/download/Sketcha.dmg.
+It checks that `main` is clean and pushed and that the version's tag is new, then pushes the tag
+`vX.Y.Z`. CI (`Release the Mac app`) builds the universal app on a GitHub macOS runner, signs it
+with the Morco Labs Developer ID certificate, notarizes and staples `Sketcha.app` and
+`Sketcha.dmg`, verifies them with `scripts/verify-macos.sh` (both architectures, team ID,
+tickets, Gatekeeper) and publishes the DMG on a GitHub release. The signing secrets
+(`MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`,
+`APPLE_API_ISSUER`) live in the `release` environment, which only `v*` tags can use.
+
+If CI is unavailable, `scripts/release-macos.sh --local` does the same from a Mac that has the
+Developer ID certificate in its keychain and the `MegaCleaner-Notarize` notarytool profile (the
+team credentials megacleaner uses; override with `NOTARY_KEYCHAIN_PROFILE`).
+
+The latest app is always at https://github.com/anectico/sketcha/releases/latest/download/Sketcha.dmg.
 
 ## Contributing
 Enable the secret-scanning pre-commit hook once per clone (needs `brew install gitleaks`):
@@ -138,6 +145,7 @@ with a 301, so there is only one origin and users' locally stored boards never s
 | Secret scan | every push and pull request | gitleaks over the full git history |
 | Web build | every push and pull request | release wasm build with warnings as errors, 25 MiB file check |
 | macOS build | every push and pull request | native build with warnings as errors, so the Mac app keeps compiling |
+| Release the Mac app | `v*` tags only (`scripts/release-macos.sh`) | universal build, Developer ID signing, notarization, verification, GitHub release with `Sketcha.dmg` |
 | Deploy | `main` only (each push, or Actions → CI → Run workflow), after the scan and web build pass | deploys `web/` and the `www` redirect, then checks the live site serves the new build |
 
 The Deploy job runs in the `production` environment, which only `main` may use; it holds the

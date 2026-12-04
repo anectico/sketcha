@@ -56,7 +56,7 @@ Safety nets (they do not replace the rules above):
     git push origin main      # CI builds, checks and deploys https://sketcha.cc
     cargo run                 # native macOS app (debug)
     scripts/build-macos.sh    # signed Sketcha.app + Sketcha.dmg in target/macos
-    scripts/release-macos.sh  # notarized Mac release on GitHub (only when asked)
+    scripts/release-macos.sh  # tag vX.Y.Z; CI signs, notarizes and publishes the Mac app (only when asked)
 
 Check compilation with `cargo build --target wasm32-unknown-unknown`. A native
 `cargo check` fails on machines without the Metal shader compiler; that is expected.
