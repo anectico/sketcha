@@ -91,7 +91,7 @@ jobs:
   deploy:
     name: Deploy to sketcha.cc
     needs: [secret-scan, web]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: production

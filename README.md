@@ -109,7 +109,7 @@ with a 301, so there is only one origin and users' locally stored boards never s
 | Secret scan | every push and pull request | gitleaks over the full git history |
 | Web build | every push and pull request | release wasm build with warnings as errors, 25 MiB file check |
 | macOS build | every push and pull request | native build with warnings as errors, so the Mac app keeps compiling |
-| Deploy | pushes to `main` only, after the scan and web build pass | deploys `web/` and the `www` redirect, then checks the live site serves the new build |
+| Deploy | `main` only (each push, or Actions → CI → Run workflow), after the scan and web build pass | deploys `web/` and the `www` redirect, then checks the live site serves the new build |
 
 The Deploy job runs in the `production` environment, which only `main` may use; it holds the
 `CLOUDFLARE_API_TOKEN` secret (a Cloudflare "Edit Cloudflare Workers" token limited to the
