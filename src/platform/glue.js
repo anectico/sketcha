@@ -88,7 +88,79 @@ function save_blob(name, blob) {
 }
 export function download_text(name, mime, data) { save_blob(name, new Blob([data], { type: mime })); }
 export function download_bytes(name, mime, data) { save_blob(name, new Blob([data], { type: mime })); }
+const LINKED_FILE_PREFIX = 'ex-concept/linked-file/';
+const BOARD_FILE_TYPES = [{ description: 'Sketcha board', accept: { 'application/json': ['.json'] } }];
+let pickedHandle = null;
+export function can_save_in_place() {
+  return typeof window.showSaveFilePicker === 'function' && typeof window.showOpenFilePicker === 'function';
+}
+async function linkedHandle(board) {
+  try { return (await withStore('readonly', (s) => s.get(LINKED_FILE_PREFIX + board))) ?? null; } catch (e) { return null; }
+}
+async function linkHandle(board, handle) {
+  try { await withStore('readwrite', (s) => s.put(handle, LINKED_FILE_PREFIX + board)); } catch (e) {}
+}
+export function unlink_file(board) {
+  withStore('readwrite', (s) => s.delete(LINKED_FILE_PREFIX + board)).catch(() => {});
+}
+export function link_picked_file(board) {
+  const handle = pickedHandle;
+  pickedHandle = null;
+  if (handle) linkHandle(board, handle);
+}
+async function mayWrite(handle) {
+  const mode = { mode: 'readwrite' };
+  if ((await handle.queryPermission(mode)) === 'granted') return true;
+  return (await handle.requestPermission(mode)) === 'granted';
+}
+async function writeTo(handle, data) {
+  const out = await handle.createWritable();
+  try { await out.write(data); } catch (e) { await out.abort().catch(() => {}); throw e; }
+  await out.close();
+}
+async function chooseSaveLocation(board, suggestedName) {
+  try {
+    const handle = await window.showSaveFilePicker({ suggestedName, types: BOARD_FILE_TYPES });
+    await linkHandle(board, handle);
+    return handle;
+  } catch (e) {
+    if (e && e.name === 'AbortError') return null;
+    throw e;
+  }
+}
+export async function save_board_in_place(board, suggestedName, data, chooseLocation) {
+  const linked = chooseLocation ? null : await linkedHandle(board);
+  if (linked) {
+    try {
+      if (await mayWrite(linked)) {
+        await writeTo(linked, data);
+        return linked.name;
+      }
+    } catch (e) {
+      if (e && e.name !== 'NotFoundError' && e.name !== 'NotAllowedError') throw e;
+    }
+  }
+  const handle = await chooseSaveLocation(board, suggestedName);
+  if (!handle) return null;
+  await writeTo(handle, data);
+  return handle.name;
+}
+async function pickWithFilePicker() {
+  let handle;
+  try {
+    [handle] = await window.showOpenFilePicker({ types: BOARD_FILE_TYPES });
+  } catch (e) {
+    return null;
+  }
+  const f = await handle.getFile();
+  if (f.size > MAX_BOARD_FILE) { INBOX.push({ t: 'err', m: `${f.name} is too large to open` }); return null; }
+  const text = await f.text();
+  pickedHandle = handle;
+  return text;
+}
 export function pick_text_file(accept) {
+  pickedHandle = null;
+  if (can_save_in_place()) return pickWithFilePicker().catch(() => null);
   return new Promise((res) => {
     const input = document.createElement('input');
     input.type = 'file'; input.accept = accept; input.style.display = 'none';

@@ -153,3 +153,15 @@ pub fn copy_to_clipboard(_text: &str) -> impl Future<Output = bool> + use<> {
 }
 
 pub const CAN_OPEN: bool = false;
+
+pub fn can_save_in_place() -> bool {
+    false
+}
+
+pub fn save_in_place(_board: &str, _file_name: &str, _data: &str, _choose_location: bool) -> impl Future<Output = super::FileSave> + use<> {
+    async { super::FileSave::Failed }
+}
+
+pub fn link_opened_file(_board: &str) {}
+
+pub fn unlink_file(_board: &str) {}

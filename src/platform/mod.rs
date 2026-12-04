@@ -13,6 +13,12 @@ pub enum Inbox {
     TemplateLink(String),
 }
 
+pub enum FileSave {
+    Saved(String),
+    Cancelled,
+    Failed,
+}
+
 thread_local! {
     static NOTICES: std::cell::RefCell<Vec<String>> = Default::default();
 }

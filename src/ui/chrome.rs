@@ -686,6 +686,14 @@ impl Whiteboard {
                         this.save_board_file(cx);
                         cx.notify();
                     })))
+                    .when(web::can_save_in_place(), |menu| {
+                        menu.child(item("file-save-as", "Save board as…".into(), "⌥⌘S").on_click(cx.listener(|this, _, _, cx| {
+                            this.menu = None;
+                            this.end_preview();
+                            this.save_board_file_as(cx);
+                            cx.notify();
+                        })))
+                    })
                     .child(item("file-backup", "Backup all boards".into(), "⌘⇧S").on_click(cx.listener(|this, _, _, cx| {
                         this.menu = None;
                         this.end_preview();

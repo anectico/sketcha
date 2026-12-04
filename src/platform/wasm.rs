@@ -31,6 +31,34 @@ extern "C" {
     fn svg_to_png(svg: &str, w: f64, h: f64, scale: f64) -> js_sys::Promise;
     fn page_url() -> String;
     fn copy_text(text: &str) -> js_sys::Promise;
+    #[wasm_bindgen(js_name = can_save_in_place)]
+    fn js_can_save_in_place() -> bool;
+    fn save_board_in_place(board: &str, suggested_name: &str, data: &str, choose_location: bool) -> js_sys::Promise;
+    fn link_picked_file(board: &str);
+    #[wasm_bindgen(js_name = unlink_file)]
+    fn js_unlink_file(board: &str);
+}
+
+pub fn can_save_in_place() -> bool {
+    js_can_save_in_place()
+}
+
+pub fn save_in_place(board: &str, file_name: &str, data: &str, choose_location: bool) -> impl Future<Output = super::FileSave> + use<> {
+    let p = JsFuture::from(save_board_in_place(board, file_name, data, choose_location));
+    async move {
+        match p.await {
+            Ok(v) => v.as_string().map_or(super::FileSave::Cancelled, super::FileSave::Saved),
+            Err(_) => super::FileSave::Failed,
+        }
+    }
+}
+
+pub fn link_opened_file(board: &str) {
+    link_picked_file(board)
+}
+
+pub fn unlink_file(board: &str) {
+    js_unlink_file(board)
 }
 
 pub async fn kv_read(key: &str) -> Result<Option<String>, ()> {

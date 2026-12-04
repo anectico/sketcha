@@ -2,6 +2,14 @@ use super::*;
 
 impl Whiteboard {
     pub fn save_board_file(&mut self, cx: &mut Context<Self>) {
+        self.save_board_to_file(false, cx);
+    }
+
+    pub fn save_board_file_as(&mut self, cx: &mut Context<Self>) {
+        self.save_board_to_file(true, cx);
+    }
+
+    fn save_board_to_file(&mut self, choose_location: bool, cx: &mut Context<Self>) {
         self.end_preview();
         self.finish_editing();
         let uid = self.doc().uid.clone();
@@ -9,8 +17,25 @@ impl Whiteboard {
         self.with_stored_files(used, cx, move |this, files, cx| {
             let Some(doc) = this.boards.iter().find(|b| b.uid == uid) else { return };
             let name = format!("{}.board.json", web::file_stem(&doc.name));
-            web::download(&name, "application/json", &storage::board_to_file(doc, &files));
-            this.show_toast(format!("Saved {name}"), cx);
+            let data = storage::board_to_file(doc, &files);
+            if !web::can_save_in_place() {
+                web::download(&name, "application/json", &data);
+                this.show_toast(format!("Saved {name}"), cx);
+                return;
+            }
+            let saving = web::save_in_place(&uid, &name, &data, choose_location);
+            cx.spawn(async move |this, cx| {
+                let outcome = saving.await;
+                let _ = this.update(cx, |this, cx| match outcome {
+                    web::FileSave::Saved(file) => this.show_toast(format!("Saved to {file}"), cx),
+                    web::FileSave::Cancelled => {}
+                    web::FileSave::Failed => {
+                        web::download(&name, "application/json", &data);
+                        this.show_toast(format!("Couldn't write to the file — downloaded {name} instead"), cx);
+                    }
+                });
+            })
+            .detach();
         });
     }
 
@@ -68,7 +93,13 @@ impl Whiteboard {
         let picked = web::pick_file(".json,application/json");
         cx.spawn(async move |this, cx| {
             let Some(text) = picked.await else { return };
-            let _ = this.update(cx, |this, cx| this.import_board_text(&text, cx));
+            let _ = this.update(cx, |this, cx| {
+                let before = this.boards.len();
+                this.import_board_text(&text, cx);
+                if this.boards.len() == before + 1 {
+                    web::link_opened_file(&this.boards[before].uid);
+                }
+            });
         })
         .detach();
     }

@@ -42,6 +42,7 @@ impl Whiteboard {
         }
         self.save();
         let uid = removed.uid;
+        web::unlink_file(&uid);
         self.edited.remove(&uid);
         self.last_version.remove(&uid);
         cx.spawn(async move |_, _| storage::delete_history(&uid).await).detach();

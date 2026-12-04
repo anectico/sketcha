@@ -59,6 +59,11 @@ Then:
 - File actions live in the ☰ menu (top left).
 - **Open / Save** (⌘O / ⌘S): one board as a `.board.json` file. Opening never overwrites —
   it adds a new tab. **Backup all** (⌘⇧S) saves every board in one file, and Open restores it.
+- **Saving back to the same file** (Chrome, Edge and other Chromium browsers): the first ⌘S asks
+  where to save; after that ⌘S writes to that file directly, even after a reload (the browser may
+  ask once to allow editing it). A board opened with ⌘O saves back to the file it came from.
+  **Save board as…** (⌥⌘S) picks a new location. Keep the file in iCloud Drive, Dropbox or
+  Google Drive to have it on every device. Safari and Firefox download a new copy on each save.
 - **Export PNG / SVG** (⌘⇧E for PNG): the selection, or the whole board if nothing is selected.
   SVG is fully vector with the fonts embedded; PNG is rendered at 2×.
 
@@ -120,7 +125,7 @@ Also not done: stylus eraser button.
 H hand · V select · R rect · D diamond · O ellipse · A arrow · L line · P draw ·
 M highlighter · T text · C code · F formula · B table · I image · S frame · E eraser
 ⌘G group · ⌘⇧G ungroup · ⌘' snapping on/off · F5 or ⌘⇧Enter present · ⌥⇧D dark mode ·
-⌘S save board · ⌘O open · ⌘⇧S backup all · ⌘⇧E export PNG · ⌘Z / ⌘⇧Z undo/redo · ⌘D duplicate · ⌘C/⌘V copy/paste · ⌘A select all · Del delete ·
+⌘S save board · ⌥⌘S save as · ⌘O open · ⌘⇧S backup all · ⌘⇧E export PNG · ⌘Z / ⌘⇧Z undo/redo · ⌘D duplicate · ⌘C/⌘V copy/paste · ⌘A select all · Del delete ·
 Enter edits the selected text/table · double-click canvas adds text · Space+drag pans ·
 Ctrl/⌘+scroll zooms · while editing: ⌘B bold, ⌘⇧H highlight, Shift+arrows select
 

@@ -209,6 +209,7 @@ impl Whiteboard {
                 "enter" if m.shift => self.start_presenting(cx),
                 "'" => self.snap = !self.snap,
                 "s" if m.shift => self.backup_all(cx),
+                "s" if m.alt => self.save_board_file_as(cx),
                 "s" => self.save_board_file(cx),
                 "o" => self.open_board_file(cx),
                 "e" if m.shift => self.export_image(true, _window, cx),
