@@ -93,15 +93,16 @@ and exports PNG/SVG. Board and template links it copies open on https://sketcha.
 `APPLE_API_KEY_PATH` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER`, are set. Output goes to
 `target/macos/`.
 
-**Releasing**: bump `version` in `Cargo.toml`, commit, then tag and push it:
+**Releasing** happens on a Mac with the Morco Labs Developer ID certificate in the keychain and the
+`MegaCleaner-Notarize` notarytool profile (the same team credentials megacleaner uses; override
+with `NOTARY_KEYCHAIN_PROFILE`). Bump `version` in `Cargo.toml`, commit and push to `main`, then:
 
-    git tag v1.0.0 && git push origin v1.0.0
+    scripts/release-macos.sh
 
-CI builds the universal app, signs it with the Developer ID certificate, notarizes and staples it,
-and publishes `Sketcha.dmg` on a GitHub release. The signing secrets (`MACOS_CERTIFICATE`,
-`MACOS_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`) live in
-the `release` environment, which only `v*` tags can use. The latest app is always at
-https://github.com/anectico/sketcha/releases/latest/download/Sketcha.dmg.
+It builds the universal app, signs, notarizes and staples both `Sketcha.app` and `Sketcha.dmg`,
+checks both architectures, the team ID, the tickets and Gatekeeper, then tags `vX.Y.Z` and
+publishes the DMG on a GitHub release. Signing credentials never leave the Mac. The latest app is
+always at https://github.com/anectico/sketcha/releases/latest/download/Sketcha.dmg.
 
 ## Contributing
 Enable the secret-scanning pre-commit hook once per clone (needs `brew install gitleaks`):
