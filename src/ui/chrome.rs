@@ -380,10 +380,25 @@ impl Whiteboard {
             )
     }
 
-    pub(crate) fn incoming_template_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let t = self.incoming_template.as_ref()?;
-        let thumb_els = t.board.elements.clone();
-        let count = t.board.elements.len();
+    pub(crate) fn incoming_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (kicker, name, board, outcome, accept) = match self.incoming.as_ref()? {
+            Incoming::Template(t) => (
+                "Someone shared a template with you",
+                t.name.clone(),
+                &t.board,
+                "it will be added to My templates and opened as a new board.",
+                "Use this template",
+            ),
+            Incoming::Board(b) => (
+                "Someone shared a board with you",
+                b.name.clone(),
+                b,
+                "it opens as a new board in this browser; your changes stay with you.",
+                "Open board",
+            ),
+        };
+        let thumb_els = board.elements.clone();
+        let count = board.elements.len();
         let button = |id: &'static str, primary: bool| {
             div()
                 .id(id)
@@ -417,8 +432,8 @@ impl Whiteboard {
                         .flex()
                         .flex_col()
                         .gap(px(10.))
-                        .child(div().text_size(px(11.)).text_color(color(MUTED)).child("Someone shared a template with you"))
-                        .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(t.name.clone()))
+                        .child(div().text_size(px(11.)).text_color(color(MUTED)).child(kicker))
+                        .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(name))
                         .child(
                             div()
                                 .rounded(px(8.))
@@ -427,21 +442,18 @@ impl Whiteboard {
                                 .p(px(6.))
                                 .child(canvas(|_, _, _| {}, move |b, _, window, cx| paint::paint_thumbnail(&thumb_els, b, window, cx)).w_full().h(px(190.))),
                         )
-                        .child(div().text_size(px(12.)).text_color(color(MUTED)).child(format!(
-                            "{} · it will be added to My templates and opened as a new board.",
-                            element_count(count)
-                        )))
+                        .child(div().text_size(px(12.)).text_color(color(MUTED)).child(format!("{} · {outcome}", element_count(count))))
                         .child(
                             div()
                                 .flex()
                                 .justify_end()
                                 .gap(px(8.))
                                 .child(button("incoming-cancel", false).child("Cancel").on_click(cx.listener(|this, _, _, cx| {
-                                    this.incoming_template = None;
+                                    this.incoming = None;
                                     cx.notify();
                                 })))
-                                .child(button("incoming-use", true).child("Use this template").on_click(cx.listener(|this, _, _, cx| {
-                                    this.accept_incoming_template(cx);
+                                .child(button("incoming-use", true).child(accept).on_click(cx.listener(|this, _, _, cx| {
+                                    this.accept_incoming(cx);
                                     cx.notify();
                                 }))),
                         ),
@@ -699,6 +711,11 @@ impl Whiteboard {
                         this.menu = None;
                         this.end_preview();
                         this.backup_all(cx);
+                        cx.notify();
+                    })))
+                    .child(item("file-link", "Copy link to board".into(), "").on_click(cx.listener(|this, _, _, cx| {
+                        this.menu = None;
+                        this.copy_board_link(cx);
                         cx.notify();
                     })))
                     .child(item("file-template", "Save board as template".into(), "").on_click(cx.listener(|this, _, _, cx| {

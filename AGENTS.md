@@ -11,7 +11,8 @@ Guide for AI coding agents working on ex-concept.
   remove it.
 - Commit only when asked.
 - **Never put a secret in the repository.** See "Secrets" below; this rule has no exceptions.
-- Do not start roadmap items (shareable links, real-time collaboration) unless asked.
+- Do not start roadmap items (Sketcha Cloud, real-time collaboration, the Mac app) unless asked.
+  The free web app stays local-first: no servers, accounts or tracking in it.
 
 ## Secrets
 

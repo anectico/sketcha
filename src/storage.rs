@@ -487,37 +487,71 @@ const MAX_LINK_JSON: usize = 8 << 20;
 const MAX_LINK_ELEMENTS: usize = 20_000;
 const MAX_LINK_LAYERS: usize = 200;
 
-pub struct TemplateLink {
+pub struct SharedLink {
     pub payload: String,
     pub dropped_images: usize,
 }
 
-pub fn template_link(t: &UserTemplate) -> Result<TemplateLink, String> {
-    let mut t = t.clone();
-    let before = t.board.elements.len();
-    t.board.elements.retain(|e| e.shape != Shape::Image);
-    let dropped_images = before - t.board.elements.len();
-    let json = serde_json::to_vec(&t).map_err(|e| e.to_string())?;
-    let payload = URL_SAFE_NO_PAD.encode(miniz_oxide::deflate::compress_to_vec(&json, 9));
-    if payload.len() > MAX_LINK_PAYLOAD {
-        return Err("This template is too large for a link — use Export template file instead".into());
-    }
-    Ok(TemplateLink { payload, dropped_images })
+fn drop_images(board: &mut Doc) -> usize {
+    let before = board.elements.len();
+    board.elements.retain(|e| e.shape != Shape::Image);
+    before - board.elements.len()
 }
 
-pub fn template_from_link(payload: &str) -> Option<UserTemplate> {
+fn pack_link<T: Serialize>(value: &T, dropped_images: usize, too_large: &str) -> Result<SharedLink, String> {
+    let json = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    let payload = URL_SAFE_NO_PAD.encode(miniz_oxide::deflate::compress_to_vec(&json, 9));
+    if payload.len() > MAX_LINK_PAYLOAD {
+        return Err(too_large.into());
+    }
+    Ok(SharedLink { payload, dropped_images })
+}
+
+fn unpack_link<T: DeserializeOwned>(payload: &str) -> Option<T> {
     if payload.len() > MAX_LINK_PAYLOAD * 2 {
         return None;
     }
     let packed = URL_SAFE_NO_PAD.decode(payload.trim().trim_end_matches('=')).ok()?;
     let json = miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, MAX_LINK_JSON).ok()?;
-    let mut t: UserTemplate = serde_json::from_slice(&json).ok()?;
-    t.board.elements.retain(|e| e.shape != Shape::Image);
-    if t.board.elements.len() > MAX_LINK_ELEMENTS || t.board.layers.len() > MAX_LINK_LAYERS {
+    serde_json::from_slice(&json).ok()
+}
+
+fn within_link_limits(board: &Doc) -> bool {
+    board.elements.len() <= MAX_LINK_ELEMENTS && board.layers.len() <= MAX_LINK_LAYERS
+}
+
+pub fn template_link(t: &UserTemplate) -> Result<SharedLink, String> {
+    let mut t = t.clone();
+    let dropped = drop_images(&mut t.board);
+    pack_link(&t, dropped, "This template is too large for a link — use Export template file instead")
+}
+
+pub fn template_from_link(payload: &str) -> Option<UserTemplate> {
+    let mut t: UserTemplate = unpack_link(payload)?;
+    drop_images(&mut t.board);
+    if !within_link_limits(&t.board) {
         return None;
     }
     t.clean();
     Some(t)
+}
+
+pub fn board_link(doc: &Doc) -> Result<SharedLink, String> {
+    let mut board = doc.clone();
+    let dropped = drop_images(&mut board);
+    pack_link(&board, dropped, "This board is too large for a link — use Save board to file and send the file instead")
+}
+
+pub fn board_from_link(payload: &str) -> Option<Doc> {
+    let mut board: Doc = unpack_link(payload)?;
+    drop_images(&mut board);
+    if !within_link_limits(&board) {
+        return None;
+    }
+    clip_name(&mut board.name);
+    fix_ids(&mut board);
+    board.uid = new_uid();
+    Some(board)
 }
 
 pub async fn save(json: String) -> bool {

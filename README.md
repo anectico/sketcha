@@ -68,6 +68,10 @@ Then:
   ask once to allow editing it). A board opened with ⌘O saves back to the file it came from.
   **Save board as…** (⌥⌘S) picks a new location. Keep the file in iCloud Drive, Dropbox or
   Google Drive to have it on every device. Safari and Firefox download a new copy on each save.
+- **Share a board by link** (☰ → Copy link to board): the board is compressed into the URL after
+  `#board=`. That part of a URL is never sent to a server, so the board travels only inside the link.
+  Opening it shows a preview and opens a copy as a new board; the sender's board is never affected.
+  Images are left out and links over ~60 KB are refused — send the board file for those.
 - **Export PNG / SVG** (⌘⇧E for PNG): the selection, or the whole board if nothing is selected.
   SVG is fully vector with the fonts embedded; PNG is rendered at 2×.
 
@@ -124,9 +128,9 @@ originals in `assets/fonts/original/`). Serve it from a host that compresses (mo
 | Self-hosting | Static files only: `web/` can be served by any web server |
 
 ## Roadmap (planned, not built yet)
-1. **Shareable read-only links** — the board compressed into the URL itself, no server needed.
-2. **Real-time collaboration** — a small server (e.g. Cloudflare Workers + Durable Objects) syncing
-   edits with CRDTs.
+1. **Sketcha Cloud** (paid) — sync across devices and real-time collaboration on a small server
+   (Cloudflare Workers + Durable Objects) syncing edits with CRDTs.
+2. **Sketcha for Mac** — a native macOS app from the same Rust code (GPUI).
 
 Also not done: stylus eraser button.
 

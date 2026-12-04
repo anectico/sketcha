@@ -34,10 +34,10 @@ impl Whiteboard {
             cx.notify();
             return;
         }
-        if self.incoming_template.is_some() {
+        if self.incoming.is_some() {
             match key {
-                "escape" => self.incoming_template = None,
-                "enter" => self.accept_incoming_template(cx),
+                "escape" => self.incoming = None,
+                "enter" => self.accept_incoming(cx),
                 _ => return,
             }
             cx.stop_propagation();

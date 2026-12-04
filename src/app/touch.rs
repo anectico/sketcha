@@ -34,6 +34,7 @@ impl Whiteboard {
                 }
                 Inbox::Error(e) => self.show_toast(e, cx),
                 Inbox::TemplateLink(payload) => self.receive_template_link(&payload, cx),
+                Inbox::BoardLink(payload) => self.receive_board_link(&payload, cx),
                 Inbox::Board(text) => {
                     self.settle_drag(cx);
                     self.import_board_text(&text, cx);

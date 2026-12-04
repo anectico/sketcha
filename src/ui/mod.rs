@@ -815,7 +815,7 @@ impl Render for Whiteboard {
             .child(self.board_tabs(cx))
             .child(self.file_menu(cx))
             .children(self.preview_banner(cx))
-            .children(self.incoming_template_dialog(cx))
+            .children(self.incoming_dialog(cx))
             .children(self.toast_view())
             .when(!self.loaded, |d| {
                 d.child(

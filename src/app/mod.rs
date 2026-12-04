@@ -174,6 +174,11 @@ pub struct Present {
     pub fitted_for: V2,
 }
 
+pub enum Incoming {
+    Template(UserTemplate),
+    Board(Doc),
+}
+
 pub struct Preview {
     pub index: usize,
     stash: (Vec<Element>, Vec<Layer>, Paper),
@@ -251,7 +256,7 @@ pub struct Whiteboard {
     last_backup: Option<f64>,
     storage_protected: bool,
     pub confirm_template_delete: Option<usize>,
-    pub incoming_template: Option<UserTemplate>,
+    pub incoming: Option<Incoming>,
     pinching: bool,
     pinch_last: (f32, V2),
     touch_blocked: bool,
@@ -448,7 +453,7 @@ impl Whiteboard {
             last_backup: None,
             storage_protected: true,
             confirm_template_delete: None,
-            incoming_template: None,
+            incoming: None,
             pinching: false,
             pinch_last: (0.0, v2(0., 0.)),
             touch_blocked: false,

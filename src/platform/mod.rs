@@ -11,6 +11,7 @@ pub enum Inbox {
     Error(String),
     Board(String),
     TemplateLink(String),
+    BoardLink(String),
 }
 
 pub enum FileSave {

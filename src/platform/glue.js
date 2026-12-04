@@ -275,13 +275,14 @@ export function pick_images() {
   input.addEventListener('cancel', () => input.remove());
   input.click();
 }
-const TEMPLATE_HASH = '#template=';
-function takeTemplateHash() {
+const SHARED_LINK_KINDS = [['#template=', 'tpl'], ['#board=', 'shared-board']];
+function takeSharedLink() {
   const h = location.hash;
-  if (!h.startsWith(TEMPLATE_HASH)) return;
-  let payload = h.slice(TEMPLATE_HASH.length);
+  const kind = SHARED_LINK_KINDS.find(([prefix]) => h.startsWith(prefix));
+  if (!kind) return;
+  let payload = h.slice(kind[0].length);
   try { payload = decodeURIComponent(payload); } catch (e) {}
-  INBOX.push({ t: 'tpl', s: payload });
+  INBOX.push({ t: kind[1], s: payload });
   try { history.replaceState(null, '', location.href.split('#')[0]); } catch (e) {}
 }
 export function page_url() { return location.href.split('#')[0]; }
@@ -305,8 +306,8 @@ function pinchState() {
 export function install() {
   if (window.__exInstalled) return;
   window.__exInstalled = true;
-  takeTemplateHash();
-  window.addEventListener('hashchange', takeTemplateHash);
+  takeSharedLink();
+  window.addEventListener('hashchange', takeSharedLink);
   const opt = { capture: true, passive: true };
   const onPointer = (e) => {
     if (e.pointerType === 'touch') {

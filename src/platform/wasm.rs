@@ -134,6 +134,7 @@ pub fn inbox() -> Vec<super::Inbox> {
         "board" => Some(super::Inbox::Board(take_board(m.get("k")?.as_u64()? as u32)?)),
         "err" => Some(super::Inbox::Error(m.get("m")?.as_str()?.to_string())),
         "tpl" => Some(super::Inbox::TemplateLink(m.get("s")?.as_str()?.to_string())),
+        "shared-board" => Some(super::Inbox::BoardLink(m.get("s")?.as_str()?.to_string())),
         _ => None,
     }));
     msgs
