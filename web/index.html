@@ -3,7 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'" />
   <title>Sketcha</title>
+  <meta name="description" content="A hand-drawn infinite whiteboard that keeps everything on your device." />
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#121214" media="(prefers-color-scheme: dark)" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <style>
     :root { color-scheme: light dark; }
     html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
@@ -14,16 +21,6 @@
 </head>
 <body>
   <div id="loading">Loading Sketcha…</div>
-  <script type="module">
-    import init from "./pkg/ex-concept.js";
-    const loading = document.getElementById("loading");
-    try {
-      await init();
-      loading?.remove();
-    } catch (e) {
-      console.error(e);
-      if (loading) loading.textContent = "Failed to load: " + (e && e.message ? e.message : e);
-    }
-  </script>
+  <script type="module" src="main.js"></script>
 </body>
 </html>

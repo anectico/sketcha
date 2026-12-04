@@ -62,6 +62,23 @@ Then:
 - **Export PNG / SVG** (⌘⇧E for PNG): the selection, or the whole board if nothing is selected.
   SVG is fully vector with the fonts embedded; PNG is rendered at 2×.
 
+## Install & offline
+Sketcha is an installable web app (Install button in Chrome/Edge's address bar, "Add to Dock" or
+"Add to Home Screen" in Safari) and works fully offline after the first visit. Installing matters on
+Safari, which clears a site's storage after 7 days without a visit unless the app is installed.
+
+- `web/sw.js` caches the app on first load and serves it from the cache from then on. `build.sh`
+  writes `web/pkg/build.js` with a build ID (a hash of every file) and the list of files to cache;
+  a new build gets a new cache, the old one is deleted, and users get the update on the next launch.
+- The service worker is not registered on `localhost`, so `scripts/serve.sh` always shows the
+  latest build. Use `http://127.0.0.1:8080` to test offline mode locally.
+- The page sets a strict Content-Security-Policy; `web/_headers` adds the headers a meta tag can't
+  (`frame-ancestors`, `nosniff`) and stops caching of `sw.js` and `pkg/` on Cloudflare Pages / Netlify.
+
+## Deploy
+Run `scripts/build.sh` and publish the `web/` folder to any static host. For Cloudflare Pages:
+`npx wrangler pages deploy web --project-name sketcha`.
+
 ## Size
 The app is 3.2 MB gzipped (7.5 MB raw, down from 17.6 MB): `opt-level = "z"`, fat LTO,
 `wasm-opt -Oz`, and fonts subsetted to the characters we use (`scripts/subset-fonts.sh`,
